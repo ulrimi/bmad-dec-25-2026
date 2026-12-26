@@ -181,6 +181,15 @@ class Installation(unittest.TestCase):
             self.assertIn("bmad/config/" + section, body)
         self.assertLess(body.index("## Repository reconnaissance"), body.index("## Implementation Guidance"))
 
+    def assert_setup_instructions(self, output):
+        story = "bmad/epics/bmad-setup/stories/story-bs-001-adapt-bmad.md"
+        self.assertTrue((self.project / story).is_file())
+        self.assertIn("workflow in action", output)
+        self.assertIn("customize the harness", output)
+        lines = [line.strip() for line in output.splitlines()]
+        self.assertIn(f"/implement {story}", lines)
+        self.assertIn(f"$implement {story}", lines)
+
     def test_setup_upgrade(self):
         self.call(self.installer, "--provider", "claude", "--link")
         init = self.home / ".claude/scripts/init-bmad"
@@ -191,7 +200,8 @@ class Installation(unittest.TestCase):
         self.assertIn("bmad/epics/bmad-setup/epic-overview.md", preview)
         self.assertIn("bmad/epics/bmad-setup/stories/story-bs-001-adapt-bmad.md", preview)
         self.assertFalse(epic.exists())
-        self.call(init, "--upgrade", "--non-interactive")
+        self.assertNotIn("/implement", preview)
+        self.assert_setup_instructions(self.call(init, "--upgrade", "--non-interactive"))
         self.assert_setup_epic(self.project.name, "mobile")
         story = next((epic / "stories").glob("*.md"))
         story.write_text("Completed locally")
@@ -205,7 +215,9 @@ class Installation(unittest.TestCase):
         epic.mkdir(parents=True)
         overview = epic / "epic-overview.md"
         overview.write_text("My own setup")
-        self.call(self.init, "--non-interactive")
+        output = self.call(self.init, "--non-interactive")
+        self.assertNotIn("/implement", output)
+        self.assertNotIn("$implement", output)
         self.assertEqual(overview.read_text(), "My own setup")
         self.assertFalse((epic / "stories").exists())
 
@@ -218,8 +230,7 @@ class Installation(unittest.TestCase):
         name = 'A & B | "project" \\ path'
         output = self.call(self.init, "--non-interactive", "--stack", "typescript", "--name", name,
                            "--desc", "Text: #1 | &", "--specialists", "custom-role, qa", "--full")
-        self.assertIn("/implement bmad-setup", output)
-        self.assertIn("$implement bmad-setup", output)
+        self.assert_setup_instructions(output)
         self.assert_setup_epic(name, "custom-role")
         config = self.project / "bmad/config"
         core = (config / "core-config.yaml").read_text()

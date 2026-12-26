@@ -205,8 +205,19 @@ seed_setup() {
 }
 
 setup_next_steps() {
-  echo '  Claude Code or OpenCode: /implement bmad-setup'
-  echo '  Codex: $implement bmad-setup'
+  local story="$SETUP_EPIC/$SETUP_STORY"
+  echo
+  echo '  Run the setup story to see the BMAD workflow in action.'
+  echo '  Your agent will inspect this repository, then customize the harness'
+  echo '  by adapting its active agents, workflows and templates.'
+  echo
+  echo '  Open your AI client at the repository root and paste the matching command.'
+  echo
+  echo '  Claude Code or OpenCode'
+  printf '    /implement %s\n' "$story"
+  echo
+  echo '  Codex'
+  printf '    $implement %s\n' "$story"
 }
 
 # ─── Pre-flight ───────────────────────────────────────────────────────────────

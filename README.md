@@ -42,12 +42,12 @@ init-bmad --non-interactive --stack typescript --specialists backend,frontend,qa
 
 ### First epic · `bmad-setup`
 
-`init-bmad` creates `bmad/epics/bmad-setup/epic-overview.md` and one ready story, `stories/story-bs-001-adapt-bmad.md`. The first specialist you selected owns the story. Start it when you're ready to customize the project.
+`init-bmad` creates `bmad/epics/bmad-setup/epic-overview.md` and one ready story, `stories/story-bs-001-adapt-bmad.md`. The first specialist you selected owns the story. To see the workflow in action and customize the harness, paste the command printed by `init-bmad` into your AI client at the repository root.
 
 | Client | Command |
 | --- | --- |
-| Claude Code or OpenCode | `/implement bmad-setup` |
-| Codex | `$implement bmad-setup` |
+| Claude Code or OpenCode | `/implement bmad/epics/bmad-setup/stories/story-bs-001-adapt-bmad.md` |
+| Codex | `$implement bmad/epics/bmad-setup/stories/story-bs-001-adapt-bmad.md` |
 
 The story starts by inspecting repository instructions, source code, tests, build scripts and CI. It then adapts the active agents, routing, workflows, templates and checks under `bmad/config/`. It asks for a sample story walkthrough to verify the result. In reference mode, customizations stay in local overrides. Initialization itself only scaffolds the files.
 
