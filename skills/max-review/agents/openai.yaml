@@ -1,0 +1,4 @@
+interface:
+  display_name: "Max Review"
+  short_description: "Nine specialists; full review without automatic fixes"
+  default_prompt: "Use $max-review on the specified code or current branch, run the specialist and verification pipeline, and return the full findings report without modifying reviewed files."

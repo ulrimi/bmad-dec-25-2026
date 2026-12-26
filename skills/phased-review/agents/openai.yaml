@@ -1,0 +1,4 @@
+interface:
+  display_name: "Phased Review"
+  short_description: "Human-gated review for high-stakes changes"
+  default_prompt: "Use $phased-review to review this branch against main."

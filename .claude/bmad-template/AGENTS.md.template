@@ -1,0 +1,13 @@
+# Project instructions
+
+Read the repository's `CLAUDE.md` for the shared development rules, project
+commands, boundaries and architecture. Apply them in Codex and OpenCode too.
+
+Use `bmad/config/core-config.yaml` for checks and `bmad/config/agents/bmad-master.md`
+for specialist routing. Follow `bmad/config/workflows/bmad-flow.md` and keep
+stories under `bmad/epics/`. If a file is missing, check `bmad/config/source.yaml`
+for shared templates. Respect project-specific review and approval requirements.
+
+Use `$bmad`, `$epic`, `$story`, `$refine` and `$implement` in Codex. OpenCode uses
+the same names with a slash. `max-review` returns a review report. Run `merge`
+only when the user requests the full commit, PR, merge and synchronization workflow.

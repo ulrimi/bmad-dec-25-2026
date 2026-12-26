@@ -1,0 +1,6 @@
+.DS_Store
+*.bak
+
+.claude/settings.local.json
+*.backup
+__pycache__/

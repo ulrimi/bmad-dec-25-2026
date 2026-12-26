@@ -1,0 +1,1405 @@
+#!/usr/bin/env bash
+# init-bmad — Bootstrap BMAD story-driven development framework in a new project
+# Usage: init-bmad [--name "Project Name"] [--stack python|typescript|go|other]
+#                  [--specialists "backend,data,qa"] [--non-interactive]
+#                  [--upgrade] [--dry-run]
+# Source: ~/.claude/scripts/init-bmad
+
+set -euo pipefail
+
+TEMPLATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bmad-template"
+if [[ "$TEMPLATE_DIR" == "$HOME/.local/bmad-template" || ! -f "$TEMPLATE_DIR/render.py" ]]; then
+  TEMPLATE_DIR="$HOME/.local/share/bmad/bmad-template"
+fi
+
+render() {
+  python3 "$TEMPLATE_DIR/render.py" "$@"
+}
+SCRIPT_NAME="init-bmad"
+
+# ─── Colors ───────────────────────────────────────────────────────────────────
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+# ─── Helpers ──────────────────────────────────────────────────────────────────
+info()    { echo -e "${BLUE}[init-bmad]${NC} $*"; }
+success() { echo -e "${GREEN}[init-bmad]${NC} $*"; }
+warn()    { echo -e "${YELLOW}[init-bmad]${NC} $*"; }
+error()   { echo -e "${RED}[init-bmad] ERROR:${NC} $*" >&2; exit 1; }
+prompt()  { echo -e "${CYAN}${BOLD}?${NC} $*"; }
+
+# Scaffold lints/ directory with stack-appropriate starter scripts.
+# Usage: _scaffold_lints <stack>  (e.g., python, typescript)
+_scaffold_lints() {
+  local stack="${1:-python}" src
+  mkdir -p lints
+  [[ -e lints/README.md ]] || cp "$TEMPLATE_DIR/lints/README.md" lints/
+  [[ "$stack" != javascript ]] || stack=typescript
+  case "$stack" in python|typescript) ;; *) return 0 ;; esac
+  for src in "$TEMPLATE_DIR/lints/$stack/"*; do
+    [[ -f "$src" && ! -e "lints/${src##*/}" ]] || continue
+    cp "$src" lints/
+    chmod +x "lints/${src##*/}"
+  done
+}
+
+# Render a specialist agent from template + config.
+# Usage: render_specialist <spec_id> <config_file> <template_file> <output_file>
+render_specialist() {
+  local spec_id="$1" config_file="$2" template_file="$3" output_file="$4"
+  local tmpdir
+  tmpdir=$(mktemp -d)
+
+  # Extract a scalar field value for this specialist from the YAML config
+  _spec_field() {
+    awk -v id="  ${1}:" -v field="    ${2}:" '
+      $0 == id { in_spec=1; next }
+      in_spec && /^  [a-zA-Z]/ { in_spec=0 }
+      in_spec && index($0, field) == 1 {
+        val = substr($0, length(field)+2)
+        gsub(/^[ \t"]+|["]+$/, "", val)
+        print val
+      }
+    ' "$config_file"
+  }
+
+  # Extract a list field as indented YAML items (    - value) and write to file
+  _spec_list_to_file() {
+    awk -v id="  ${1}:" -v field="    ${2}:" '
+      $0 == id { in_spec=1; next }
+      in_spec && /^  [a-zA-Z]/ { in_spec=0 }
+      in_spec && index($0, field) == 1 { in_list=1; next }
+      in_spec && in_list && /^      - / {
+        val = substr($0, 7)
+        print "    " val
+        next
+      }
+      in_spec && in_list && /^    [a-zA-Z]/ { in_list=0 }
+    ' "$config_file" > "$3"
+  }
+
+  # Extract a list field as markdown checkbox items and write to file
+  _spec_gates_to_file() {
+    awk -v id="  ${1}:" -v field="    ${2}:" '
+      $0 == id { in_spec=1; next }
+      in_spec && /^  [a-zA-Z]/ { in_spec=0 }
+      in_spec && index($0, field) == 1 { in_list=1; next }
+      in_spec && in_list && /^      - / {
+        val = substr($0, 9)
+        print "- [ ] " val
+        next
+      }
+      in_spec && in_list && /^    [a-zA-Z]/ { in_list=0 }
+    ' "$config_file" > "$3"
+  }
+
+  # Read scalar values
+  local s_name s_id s_title s_icon s_activation s_role s_identity s_domain s_keyfiles
+  s_name="$(_spec_field "$spec_id" "name")"
+  s_id="$(_spec_field "$spec_id" "id")"
+  s_title="$(_spec_field "$spec_id" "title")"
+  s_icon="$(_spec_field "$spec_id" "icon")"
+  s_activation="$(_spec_field "$spec_id" "activation_domain")"
+  s_role="$(_spec_field "$spec_id" "role")"
+  s_identity="$(_spec_field "$spec_id" "identity_focus")"
+  s_domain="$(_spec_field "$spec_id" "domain")"
+  s_keyfiles="$(_spec_field "$spec_id" "key_files")"
+
+  # If specialist not found in config, clean up and return 1
+  if [[ -z "$s_name" ]]; then
+    rm -rf "$tmpdir"
+    return 1
+  fi
+
+  # Write list blocks to temp files (avoids multi-line awk variable issues)
+  _spec_list_to_file "$spec_id" "expertise" "${tmpdir}/expertise"
+  _spec_list_to_file "$spec_id" "quality_criteria" "${tmpdir}/quality_criteria"
+  _spec_list_to_file "$spec_id" "patterns_to_enforce" "${tmpdir}/patterns"
+  _spec_list_to_file "$spec_id" "activation_instructions" "${tmpdir}/activation"
+  _spec_gates_to_file "$spec_id" "quality_gates" "${tmpdir}/gates"
+
+  # Read template and perform scalar substitutions
+  local content
+  content=$(<"$template_file")
+  content="${content//\{\{SPECIALIST_NAME\}\}/${s_name}}"
+  content="${content//\{\{SPECIALIST_ID\}\}/${s_id}}"
+  content="${content//\{\{SPECIALIST_TITLE\}\}/${s_title}}"
+  content="${content//\{\{SPECIALIST_ICON\}\}/${s_icon}}"
+  content="${content//\{\{ACTIVATION_DOMAIN\}\}/${s_activation}}"
+  content="${content//\{\{PERSONA_ROLE\}\}/${s_role}}"
+  content="${content//\{\{IDENTITY_FOCUS\}\}/${s_identity}}"
+  content="${content//\{\{DOMAIN_DESC\}\}/${s_domain}}"
+  content="${content//\{\{KEY_FILES_DESC\}\}/${s_keyfiles}}"
+
+  # Generate modules block (empty file if no modules configured)
+  awk -v id="  ${spec_id}:" '
+    $0 == id { in_spec=1; next }
+    in_spec && /^  [a-zA-Z]/ { in_spec=0 }
+    in_spec && /^    modules:/ { in_list=1; next }
+    in_spec && in_list && /^      - / {
+      if (!header_done) {
+        print "## Supplementary Modules"
+        print ""
+        print "Load these files when reaching the specified phases:"
+        header_done=1
+      }
+      val = substr($0, 9)
+      print "- " val
+      next
+    }
+    in_spec && in_list && /^    [a-zA-Z]/ { in_list=0 }
+  ' "$config_file" > "${tmpdir}/modules"
+  # Add trailing newline if modules block has content
+  if [[ -s "${tmpdir}/modules" ]]; then
+    echo "" >> "${tmpdir}/modules"
+  fi
+
+  # Write scalar-substituted template to temp file
+  echo "$content" > "${tmpdir}/template"
+
+  # Replace block placeholders by reading from temp files
+  awk \
+    -v ef="${tmpdir}/expertise" \
+    -v qf="${tmpdir}/quality_criteria" \
+    -v pf="${tmpdir}/patterns" \
+    -v af="${tmpdir}/activation" \
+    -v gf="${tmpdir}/gates" \
+    -v mf="${tmpdir}/modules" \
+  '
+    /\{\{EXPERTISE_BLOCK\}\}/       { while ((getline line < ef) > 0) print line; next }
+    /\{\{QUALITY_CRITERIA_BLOCK\}\}/ { while ((getline line < qf) > 0) print line; next }
+    /\{\{PATTERNS_BLOCK\}\}/        { while ((getline line < pf) > 0) print line; next }
+    /\{\{ACTIVATION_BLOCK\}\}/      { while ((getline line < af) > 0) print line; next }
+    /\{\{QUALITY_GATES_BLOCK\}\}/   { while ((getline line < gf) > 0) print line; next }
+    /\{\{MODULES_BLOCK\}\}/         { while ((getline line < mf) > 0) print line; next }
+    { print }
+  ' "${tmpdir}/template" > "$output_file"
+
+  rm -rf "$tmpdir"
+}
+
+# ─── Pre-flight ───────────────────────────────────────────────────────────────
+if [[ ! -f "$TEMPLATE_DIR/render.py" ]]; then
+  error "Template directory not found: ${TEMPLATE_DIR}\nRun install.sh again to restore templates."
+fi
+
+if ! git rev-parse --git-dir > /dev/null 2>&1; then
+  error "Not inside a git repository. Run 'git init' first or cd into an existing repo."
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+if [[ "$(pwd)" != "${REPO_ROOT}" ]]; then
+  warn "You are not in the repo root. Running from: ${REPO_ROOT}"
+  cd "${REPO_ROOT}" || error "Cannot cd to repo root"
+fi
+
+# ─── Argument parsing ─────────────────────────────────────────────────────────
+PROJECT_NAME=""
+PRIMARY_STACK=""
+SPECIALISTS_RAW=""
+NON_INTERACTIVE=false
+DESCRIPTION=""
+ARCH_PATTERN=""
+BACKEND_FRAMEWORK=""
+FRONTEND_FRAMEWORK=""
+DATA_TOOLS=""
+DATABASE=""
+GITIGNORE_BMAD=""
+FULL_SCAFFOLD=false
+UPGRADE_MODE=false
+DRY_RUN=false
+REFERENCE_MODE=false
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --name)               PROJECT_NAME="$2"; shift 2 ;;
+    --stack)              PRIMARY_STACK="$2"; shift 2 ;;
+    --specialists)        SPECIALISTS_RAW="$2"; shift 2 ;;
+    --desc)               DESCRIPTION="$2"; shift 2 ;;
+    --arch)               ARCH_PATTERN="$2"; shift 2 ;;
+    --backend-framework)  BACKEND_FRAMEWORK="$2"; shift 2 ;;
+    --frontend-framework) FRONTEND_FRAMEWORK="$2"; shift 2 ;;
+    --data-tools)         DATA_TOOLS="$2"; shift 2 ;;
+    --database)           DATABASE="$2"; shift 2 ;;
+    --gitignore)          GITIGNORE_BMAD="yes"; shift ;;
+    --no-gitignore)       GITIGNORE_BMAD="no"; shift ;;
+    --full)               FULL_SCAFFOLD=true; shift ;;
+    --reference)          REFERENCE_MODE=true; shift ;;
+    --upgrade)            UPGRADE_MODE=true; shift ;;
+    --dry-run)            DRY_RUN=true; shift ;;
+    --non-interactive)    NON_INTERACTIVE=true; shift ;;
+    -h|--help)
+      echo "Usage: ${SCRIPT_NAME} [options]"
+      echo ""
+      echo "Options:"
+      echo "  --name NAME                 Project name (default: directory name)"
+      echo "  --stack STACK               Primary language: python|typescript|go|other"
+      echo "  --specialists LIST          Comma-separated: backend,frontend,data,qa,infra"
+      echo "  --desc DESCRIPTION          One-line project description"
+      echo "  --arch PATTERN              Architecture: monolith|monorepo|microservices|serverless|library"
+      echo "  --backend-framework NAME    Backend framework (e.g., fastapi, express, gin)"
+      echo "  --frontend-framework NAME   Frontend framework (e.g., react, vue, svelte)"
+      echo "  --data-tools TOOLS          Data tools (e.g., pandas, sqlalchemy, spark)"
+      echo "  --database DB               Database: postgres|mysql|sqlite|mongodb|none"
+      echo "  --full                      Scaffold full docs/ knowledge base (design-docs, exec-plans, etc.)"
+      echo "  --reference                 Reference shared files via source.yaml instead of copying (experimental)"
+      echo "  --upgrade                   Non-destructive upgrade: detect and add missing harness artifacts"
+      echo "  --dry-run                   Show what --upgrade would do, without making changes"
+      echo "  --gitignore                 Add BMAD files to .gitignore (for existing/corporate repos)"
+      echo "  --no-gitignore              Commit BMAD files to repo (for new projects, default)"
+      echo "  --non-interactive           Use defaults, no prompts"
+      exit 0
+      ;;
+    *) error "Unknown option: $1" ;;
+  esac
+done
+
+if [[ "$DRY_RUN" == true && "$UPGRADE_MODE" != true ]]; then
+  error "--dry-run requires --upgrade"
+fi
+if [[ ! -d bmad/config && ( -d bmad/qf-bmad || -d bmad/wintermute-bmad ) ]]; then
+  error "Legacy BMAD project detected. Commands support this layout. Leaving its config in place."
+fi
+if [[ ( -e bmad/config || -L bmad/config ) && "$UPGRADE_MODE" != true ]]; then
+  error "bmad/config already exists. Preview additions with init-bmad --upgrade --dry-run."
+fi
+
+# ─── Upgrade mode ────────────────────────────────────────────────────────────
+if [[ "${UPGRADE_MODE}" == true ]]; then
+  # Pre-flight: require existing BMAD setup
+  if [[ ! -f "bmad/config/core-config.yaml" ]]; then
+    error "No existing BMAD setup detected. Use 'init-bmad' (without --upgrade) to bootstrap a new project."
+  fi
+
+  project_field() {
+    python3 - "$1" <<'PYTHON'
+import json, re, sys
+from pathlib import Path
+text = Path("bmad/config/core-config.yaml").read_text()
+project = re.search(r"^project:[ \t]*\n((?:[ \t]+.*\n)*)", text, re.M)
+if project:
+    field = re.search(r"^[ \t]+" + sys.argv[1] + r":[ \t]*(.*)$", project[1], re.M)
+    if field:
+        raw = field[1].strip()
+        print(json.JSONDecoder().raw_decode(raw)[0] if raw.startswith('"') else raw.strip("'"))
+PYTHON
+  }
+  PROJECT_NAME=$(project_field name)
+  PROJECT_NAME="${PROJECT_NAME:-$(basename "$REPO_ROOT")}"
+  DESCRIPTION=$(project_field description)
+  export PROJECT_NAME PROJECT_DESCRIPTION="${DESCRIPTION:-$PROJECT_NAME}"
+
+  info "Scanning existing BMAD setup for ${PROJECT_NAME}..."
+
+  # ─── Detection phase ──────────────────────────────────────────────────
+  EXISTING=()
+  MISSING=()
+  MISSING_IDS=()
+
+  if [[ ! -e AGENTS.md && ! -L AGENTS.md && -f CLAUDE.md ]]; then
+    MISSING+=("AGENTS.md — Share project instructions with Codex and OpenCode")
+    MISSING_IDS+=("agents-md")
+  fi
+  if [[ ! -e bmad/config/tasks/refine-epic.md && ! -f bmad/config/source.yaml ]]; then
+    MISSING+=("Refinement task")
+    MISSING_IDS+=("refine-epic")
+  fi
+
+  # Track what exists
+  if [[ -f "CLAUDE.md" ]]; then
+    _lines=$(wc -l < CLAUDE.md | tr -d ' ')
+    EXISTING+=("CLAUDE.md (${_lines} lines)")
+  fi
+  [[ -f "bmad/config/core-config.yaml" ]] && EXISTING+=("core-config.yaml")
+
+  _agent_count=$(find bmad/config -path "*/agents/active/*.md" | wc -l | tr -d " ")
+  [[ "${_agent_count}" -gt 0 ]] && EXISTING+=("${_agent_count} specialist agents")
+
+  [[ -d "bmad/config/workflows" ]] && EXISTING+=("Workflows")
+  [[ -d "bmad/config/tasks" ]] && EXISTING+=("Tasks")
+  [[ -d "bmad/config/templates" ]] && EXISTING+=("Templates")
+  [[ -d "bmad/config/checklists" ]] && EXISTING+=("Checklists")
+
+  # ─── Check each harness engineering artifact ───────────────────────────
+
+  # 1. ARCHITECTURE.md
+  if [[ ! -f "ARCHITECTURE.md" ]]; then
+    MISSING+=("ARCHITECTURE.md — System map with codemap, invariants, boundaries")
+    MISSING_IDS+=("architecture")
+  fi
+
+  # 2. golden-principles.md
+  if [[ ! -f "bmad/config/golden-principles.md" ]]; then
+    MISSING+=("golden-principles.md — Code taste rules for this project")
+    MISSING_IDS+=("golden-principles")
+  fi
+
+  # 3. Knowledge Map in CLAUDE.md
+  if [[ -f "CLAUDE.md" ]] && ! grep -Eq "^## (Knowledge Map|Key References)$" CLAUDE.md; then
+    MISSING+=("Knowledge Map in CLAUDE.md — Pointers to deeper docs")
+    MISSING_IDS+=("knowledge-map")
+  fi
+
+  # 4. docs/ directory structure
+  _docs_complete=true
+  for _d in docs/design-docs docs/exec-plans docs/product-specs docs/references docs/generated; do
+    [[ -d "${_d}" ]] || _docs_complete=false
+  done
+  if [[ "${_docs_complete}" == false ]]; then
+    MISSING+=("docs/ knowledge structure — Design docs, exec-plans, references")
+    MISSING_IDS+=("docs-scaffold")
+  fi
+
+  # 5. core-beliefs.md
+  if [[ ! -f "docs/design-docs/core-beliefs.md" ]]; then
+    _suffix=""
+    [[ ! -d "docs" ]] && _suffix=" (requires docs/)"
+    MISSING+=("core-beliefs.md — Agent-first operating principles${_suffix}")
+    MISSING_IDS+=("core-beliefs")
+  fi
+
+  # 6. QUALITY_SCORE.md
+  if [[ ! -f "docs/QUALITY_SCORE.md" ]]; then
+    _suffix=""
+    [[ ! -d "docs" ]] && _suffix=" (requires docs/)"
+    MISSING+=("QUALITY_SCORE.md — Quality scoring template${_suffix}")
+    MISSING_IDS+=("quality-score")
+  fi
+
+  # 7. structural_validation in core-config.yaml
+  if ! grep -q "structural_validation:" bmad/config/core-config.yaml; then
+    MISSING+=("structural_validation in core-config.yaml — Mechanical enforcement hooks")
+    MISSING_IDS+=("structural-validation")
+  fi
+
+  # 8. tech-debt-tracker.md
+  if [[ ! -f "docs/exec-plans/tech-debt-tracker.md" ]]; then
+    _suffix=""
+    [[ ! -d "docs" ]] && _suffix=" (requires docs/)"
+    MISSING+=("tech-debt-tracker.md — Tech debt tracking${_suffix}")
+    MISSING_IDS+=("tech-debt-tracker")
+  fi
+
+  # 9. lints/ directory
+  if [[ ! -d "lints" ]]; then
+    MISSING+=("lints/ — Custom structural validation scripts with agent-friendly error messages")
+    MISSING_IDS+=("lints-scaffold")
+  fi
+
+  # 10. Living-document sections in epic template
+  if [[ -f "bmad/config/templates/epic-template.md" ]]; then
+    _missing_sections=0
+    grep -q "## Progress" bmad/config/templates/epic-template.md || _missing_sections=$((_missing_sections + 1))
+    grep -q "## Surprises" bmad/config/templates/epic-template.md || _missing_sections=$((_missing_sections + 1))
+    grep -q "## Decision Log" bmad/config/templates/epic-template.md || _missing_sections=$((_missing_sections + 1))
+    grep -q "## Outcomes" bmad/config/templates/epic-template.md || _missing_sections=$((_missing_sections + 1))
+    if [[ ${_missing_sections} -gt 0 ]]; then
+      MISSING+=("Living-document sections in epic template — Progress, Surprises, Decision Log, Retrospective")
+      MISSING_IDS+=("living-docs")
+    fi
+  fi
+
+  # ─── Display report ────────────────────────────────────────────────────
+  echo ""
+  echo -e "${CYAN}${BOLD}╔══════════════════════════════════════════╗${NC}"
+  echo -e "${CYAN}${BOLD}║       BMAD Upgrade — Gap Analysis        ║${NC}"
+  echo -e "${CYAN}${BOLD}╚══════════════════════════════════════════╝${NC}"
+  echo ""
+
+  echo -e "${BOLD}Existing setup detected:${NC}"
+  for item in ${EXISTING[@]+"${EXISTING[@]}"}; do
+    echo -e "  ${GREEN}✓${NC} ${item}"
+  done
+  echo ""
+
+  if [[ ${#MISSING[@]} -eq 0 ]]; then
+    success "All harness engineering artifacts are present. Nothing to upgrade!"
+    exit 0
+  fi
+
+  echo -e "${BOLD}Missing harness engineering artifacts:${NC}"
+  for i in "${!MISSING[@]}"; do
+    echo -e "  ${YELLOW}[$((i + 1))]${NC} ${MISSING[$i]}"
+  done
+  echo ""
+
+  # ─── Dry-run display helper ──────────────────────────────────────────
+  _show_dry_run() {
+    echo -e "${BOLD}Dry run — no changes will be made.${NC}"
+    echo ""
+    echo "Would create/modify:"
+    for i in "${!MISSING_IDS[@]}"; do
+      case "${MISSING_IDS[$i]}" in
+        agents-md)              echo "  CREATE  AGENTS.md" ;;
+        refine-epic)            echo "  CREATE  bmad/config/tasks/refine-epic.md" ;;
+        architecture)           echo "  CREATE  ARCHITECTURE.md" ;;
+        golden-principles)      echo "  CREATE  bmad/config/golden-principles.md" ;;
+        knowledge-map)          echo "  MODIFY  CLAUDE.md (insert ## Knowledge Map section)" ;;
+        docs-scaffold)          echo "  CREATE  docs/ directory structure" ;;
+        core-beliefs)           echo "  CREATE  docs/design-docs/core-beliefs.md" ;;
+        quality-score)          echo "  CREATE  docs/QUALITY_SCORE.md" ;;
+        structural-validation)  echo "  MODIFY  bmad/config/core-config.yaml (append structural_validation)" ;;
+        tech-debt-tracker)      echo "  CREATE  docs/exec-plans/tech-debt-tracker.md" ;;
+        lints-scaffold)         echo "  CREATE  lints/ directory with starter validation scripts" ;;
+        living-docs)            echo "  MODIFY  bmad/config/templates/epic-template.md (append sections)" ;;
+      esac
+    done
+    echo ""
+    info "Run 'init-bmad --upgrade' (without --dry-run) to apply changes."
+  }
+
+  # ─── If --dry-run, show and exit ───────────────────────────────────────
+  if [[ "${DRY_RUN}" == true ]]; then
+    _show_dry_run
+    exit 0
+  fi
+
+  # ─── Interactive selection ─────────────────────────────────────────────
+  SELECTED_IDS=()
+
+  if [[ "${NON_INTERACTIVE}" == true ]]; then
+    SELECTED_IDS=("${MISSING_IDS[@]}")
+  else
+    echo -e "${BOLD}Options:${NC}"
+    echo "  a) Apply all    s) Select individually    d) Dry-run    q) Quit"
+    echo ""
+    prompt "Choice? [a]"
+    read -r choice
+
+    case "${choice}" in
+      q|Q) info "Aborted."; exit 0 ;;
+      d|D) _show_dry_run; exit 0 ;;
+      s|S)
+        echo ""
+        for i in "${!MISSING[@]}"; do
+          prompt "Add [$((i + 1))] ${MISSING[$i]}? [Y/n]"
+          read -r yn
+          if [[ ! "${yn}" =~ ^[Nn]$ ]]; then
+            SELECTED_IDS+=("${MISSING_IDS[$i]}")
+          fi
+        done
+        ;;
+      *)
+        SELECTED_IDS=("${MISSING_IDS[@]}")
+        ;;
+    esac
+  fi
+
+  if [[ ${#SELECTED_IDS[@]} -eq 0 ]]; then
+    info "No artifacts selected. Nothing to do."
+    exit 0
+  fi
+
+  # ─── Apply upgrades ───────────────────────────────────────────────────
+  CREATED_DESCS=()
+  MODIFIED_DESCS=()
+
+  # Helper: create backup without overwriting previous backups
+  _safe_backup() {
+    local _src="$1"
+    local _bak="${_src}.upgrade-backup"
+    if [[ -f "${_bak}" ]]; then
+      _bak="${_src}.upgrade-backup.$(date +%Y%m%d%H%M%S)"
+      warn "Existing backup found, saving to ${_bak}" >&2
+    fi
+    cp "${_src}" "${_bak}"
+    echo "${_bak}"
+  }
+
+  # Helper: check if ID is in selected list
+  _selected() {
+    local _id="$1"
+    for _s in ${SELECTED_IDS[@]+"${SELECTED_IDS[@]}"}; do
+      [[ "${_s}" == "${_id}" ]] && return 0
+    done
+    return 1
+  }
+
+  # Handle docs/ dependency for docs-layer artifacts (AC7)
+  _needs_docs=false
+  for _dep_id in core-beliefs quality-score tech-debt-tracker; do
+    if _selected "${_dep_id}" && [[ ! -d "docs" ]]; then
+      _needs_docs=true
+      break
+    fi
+  done
+
+  if [[ "${_needs_docs}" == true ]] && ! _selected "docs-scaffold"; then
+    warn "Selected artifacts require docs/ directory structure."
+    if [[ "${NON_INTERACTIVE}" == true ]]; then
+      SELECTED_IDS+=("docs-scaffold")
+    else
+      prompt "Create docs/ structure first? [Y/n]"
+      read -r yn
+      if [[ ! "${yn}" =~ ^[Nn]$ ]]; then
+        SELECTED_IDS+=("docs-scaffold")
+      else
+        warn "Skipping docs-dependent artifacts (core-beliefs, QUALITY_SCORE, tech-debt-tracker)."
+      fi
+    fi
+  fi
+
+  if _selected "agents-md"; then
+    cp "$TEMPLATE_DIR/AGENTS.md.template" AGENTS.md
+    CREATED_DESCS+=("AGENTS.md")
+  fi
+  if _selected "refine-epic"; then
+    mkdir -p bmad/config/tasks
+    cp "$TEMPLATE_DIR/tasks/refine-epic.md" bmad/config/tasks/
+    CREATED_DESCS+=("bmad/config/tasks/refine-epic.md")
+  fi
+
+  # ── Apply: docs scaffold (must run first — others depend on it) ──────
+  if _selected "docs-scaffold"; then
+    info "Creating docs/ knowledge structure..."
+    mkdir -p docs/design-docs docs/exec-plans/active docs/exec-plans/completed \
+             docs/product-specs docs/references docs/generated
+
+    for _tpl in docs/design-docs/index.md docs/product-specs/index.md docs/references/README.md; do
+      if [[ -f "${TEMPLATE_DIR}/${_tpl}" ]] && [[ ! -f "${_tpl}" ]]; then
+        cp "${TEMPLATE_DIR}/${_tpl}" "${_tpl}"
+        render "$_tpl"
+      fi
+    done
+
+    [[ -f "docs/generated/.gitkeep" ]] || touch docs/generated/.gitkeep
+    CREATED_DESCS+=("docs/ directory structure (design-docs, exec-plans, product-specs, references, generated)")
+    success "docs/ directory structure created."
+  fi
+
+  # ── Apply: ARCHITECTURE.md ──────────────────────────────────────────
+  if _selected "architecture"; then
+    if [[ -f "${TEMPLATE_DIR}/templates/architecture-template.md" ]]; then
+      info "Creating ARCHITECTURE.md..."
+      cp "${TEMPLATE_DIR}/templates/architecture-template.md" ARCHITECTURE.md
+      render ARCHITECTURE.md
+      CREATED_DESCS+=("ARCHITECTURE.md")
+      success "ARCHITECTURE.md created."
+    else
+      warn "architecture-template.md not found in templates — skipping."
+    fi
+  fi
+
+  # ── Apply: golden-principles.md ─────────────────────────────────────
+  if _selected "golden-principles"; then
+    if [[ -f "${TEMPLATE_DIR}/templates/golden-principles.md" ]]; then
+      info "Creating golden-principles.md..."
+      cp "${TEMPLATE_DIR}/templates/golden-principles.md" bmad/config/golden-principles.md
+      render bmad/config/golden-principles.md
+      CREATED_DESCS+=("bmad/config/golden-principles.md")
+      success "golden-principles.md created."
+    else
+      warn "golden-principles.md template not found — skipping."
+    fi
+  fi
+
+  # ── Apply: Knowledge Map in CLAUDE.md (AC5) ─────────────────────────
+  if _selected "knowledge-map"; then
+    if [[ -f "CLAUDE.md" ]]; then
+      info "Inserting Knowledge Map into CLAUDE.md..."
+      _claude_backup=$(_safe_backup CLAUDE.md)
+
+      # Build Knowledge Map dynamically based on what actually exists
+      _km_lines=()
+      _km_lines+=("## Knowledge Map")
+      _km_lines+=("")
+      _km_lines+=("| Doc | Path | Purpose |")
+      _km_lines+=("|-----|------|---------|")
+      [[ -f "ARCHITECTURE.md" ]] && \
+        _km_lines+=("| Architecture | \`ARCHITECTURE.md\` | Codemap, invariants, boundaries |")
+      [[ -f "bmad/config/golden-principles.md" ]] && \
+        _km_lines+=("| Golden Principles | \`bmad/config/golden-principles.md\` | Style rules and taste invariants |")
+      [[ -f "bmad/config/core-config.yaml" ]] && \
+        _km_lines+=("| Core Config | \`bmad/config/core-config.yaml\` | Project settings and specialist list |")
+      [[ -d "bmad/config/workflows" ]] && \
+        _km_lines+=("| BMAD Workflow | \`bmad/config/workflows/bmad-flow.md\` | Orchestration phases |")
+      [[ -d "bmad/config/agents/active" ]] && \
+        _km_lines+=("| Specialist Agents | \`bmad/config/agents/active/\` | Domain-specific agent personas |")
+      [[ -d "bmad/epics" ]] && \
+        _km_lines+=("| Epics & Stories | \`bmad/epics/\` | All epics and their stories |")
+      [[ -d "docs/design-docs" ]] && \
+        _km_lines+=("| Design Docs | \`docs/design-docs/\` | Technical design documents |")
+      [[ -f "docs/design-docs/core-beliefs.md" ]] && \
+        _km_lines+=("| Core Beliefs | \`docs/design-docs/core-beliefs.md\` | Agent-first operating principles |")
+      [[ -d "docs/exec-plans" ]] && \
+        _km_lines+=("| Exec Plans | \`docs/exec-plans/\` | Execution plans for complex work |")
+      [[ -d "docs/product-specs" ]] && \
+        _km_lines+=("| Product Specs | \`docs/product-specs/\` | Product specifications |")
+      [[ -d "docs/references" ]] && \
+        _km_lines+=("| References | \`docs/references/\` | LLM-friendly dependency docs |")
+      [[ -f "docs/QUALITY_SCORE.md" ]] && \
+        _km_lines+=("| Quality Score | \`docs/QUALITY_SCORE.md\` | Quality scoring template |")
+
+      # Write Knowledge Map to temp file
+      _km_tmp=$(mktemp)
+      printf '%s\n' "${_km_lines[@]}" > "${_km_tmp}"
+
+      # Insert before the first ## heading using Python for reliability
+      python3 -c "
+import sys
+km = open(sys.argv[1]).read()
+content = open('CLAUDE.md').read()
+lines = content.split('\n')
+insert_idx = len(lines)
+for i, line in enumerate(lines):
+    if line.startswith('## '):
+        insert_idx = i
+        break
+lines.insert(insert_idx, '')
+lines.insert(insert_idx, km.rstrip())
+lines.insert(insert_idx, '')
+open('CLAUDE.md', 'w').write('\n'.join(lines))
+" "${_km_tmp}"
+
+      rm -f "${_km_tmp}"
+      MODIFIED_DESCS+=("CLAUDE.md (Knowledge Map inserted)")
+      success "Knowledge Map inserted into CLAUDE.md. Backup at ${_claude_backup}."
+    else
+      warn "CLAUDE.md not found — skipping Knowledge Map."
+    fi
+  fi
+
+  # ── Apply: core-beliefs.md ──────────────────────────────────────────
+  if _selected "core-beliefs"; then
+    if [[ -d "docs/design-docs" ]] && [[ -f "${TEMPLATE_DIR}/docs/design-docs/core-beliefs.md" ]]; then
+      info "Creating core-beliefs.md..."
+      cp "${TEMPLATE_DIR}/docs/design-docs/core-beliefs.md" docs/design-docs/core-beliefs.md
+      render docs/design-docs/core-beliefs.md
+      CREATED_DESCS+=("docs/design-docs/core-beliefs.md")
+      success "core-beliefs.md created."
+    else
+      [[ ! -d "docs/design-docs" ]] && warn "docs/design-docs/ does not exist — skipping core-beliefs.md."
+    fi
+  fi
+
+  # ── Apply: QUALITY_SCORE.md ─────────────────────────────────────────
+  if _selected "quality-score"; then
+    if [[ -d "docs" ]] && [[ -f "${TEMPLATE_DIR}/docs/QUALITY_SCORE.md" ]]; then
+      info "Creating QUALITY_SCORE.md..."
+      cp "${TEMPLATE_DIR}/docs/QUALITY_SCORE.md" docs/QUALITY_SCORE.md
+      render docs/QUALITY_SCORE.md
+      CREATED_DESCS+=("docs/QUALITY_SCORE.md")
+      success "QUALITY_SCORE.md created."
+    else
+      [[ ! -d "docs" ]] && warn "docs/ does not exist — skipping QUALITY_SCORE.md."
+    fi
+  fi
+
+  # ── Apply: structural_validation in core-config.yaml (AC6) ──────────
+  if _selected "structural-validation"; then
+    info "Appending structural_validation to core-config.yaml..."
+    _config_backup=$(_safe_backup bmad/config/core-config.yaml)
+    cat >> bmad/config/core-config.yaml << 'STRUCT_EOF'
+
+structural_validation:
+  enabled: false  # Set true when validation scripts exist
+  checks:
+    # Uncomment and configure checks for your project:
+    # - name: "Dependency Direction"
+    #   command: "python lints/check_dependencies.py"
+    # - name: "File Size Limits"
+    #   command: "python lints/check_file_sizes.py --max 300"
+    # - name: "Naming Conventions"
+    #   command: "python lints/check_naming.py"
+    # - name: "Boundary Validation"
+    #   command: "python lints/check_boundaries.py"
+STRUCT_EOF
+    MODIFIED_DESCS+=("bmad/config/core-config.yaml (structural_validation appended)")
+    success "structural_validation added to core-config.yaml. Backup at ${_config_backup}."
+  fi
+
+  # ── Apply: tech-debt-tracker.md ─────────────────────────────────────
+  if _selected "tech-debt-tracker"; then
+    if [[ -d "docs/exec-plans" ]] && [[ -f "${TEMPLATE_DIR}/docs/exec-plans/tech-debt-tracker.md" ]]; then
+      info "Creating tech-debt-tracker.md..."
+      cp "${TEMPLATE_DIR}/docs/exec-plans/tech-debt-tracker.md" docs/exec-plans/tech-debt-tracker.md
+      render docs/exec-plans/tech-debt-tracker.md
+      CREATED_DESCS+=("docs/exec-plans/tech-debt-tracker.md")
+      success "tech-debt-tracker.md created."
+    else
+      [[ ! -d "docs/exec-plans" ]] && warn "docs/exec-plans/ does not exist — skipping tech-debt-tracker.md."
+    fi
+  fi
+
+  # ── Apply: lints/ scaffold ──────────────────────────────────────────
+  if _selected "lints-scaffold"; then
+    info "Creating lints/ directory with starter scripts..."
+    _lint_stack=$(project_field language)
+    _scaffold_lints "${_lint_stack}"
+    CREATED_DESCS+=("lints/ directory with starter validation scripts")
+    success "lints/ directory created with ${_lint_stack:-python} starter scripts."
+  fi
+
+  # ── Apply: Living-document sections in epic template ─────────────────
+  if _selected "living-docs"; then
+    if [[ -f "bmad/config/templates/epic-template.md" ]]; then
+      info "Adding living-document sections to epic template..."
+      _epic_backup=$(_safe_backup bmad/config/templates/epic-template.md)
+
+      _appended=false
+
+      if ! grep -q "## Progress" bmad/config/templates/epic-template.md; then
+        cat >> bmad/config/templates/epic-template.md << 'LIVING_PROGRESS'
+
+---
+
+<!-- Living-document sections — update these as the epic progresses. -->
+
+## Progress
+
+<!-- Updated at every major milestone. Use ISO dates. -->
+
+- [ ] (YYYY-MM-DD) Epic created and stories defined
+- [ ] (YYYY-MM-DD) Story 001 complete
+<!-- Add rows as stories are completed or milestones reached. -->
+LIVING_PROGRESS
+        _appended=true
+      fi
+
+      if ! grep -q "## Surprises" bmad/config/templates/epic-template.md; then
+        cat >> bmad/config/templates/epic-template.md << 'LIVING_SURPRISES'
+
+## Surprises & Discoveries
+
+<!-- Unexpected behaviors, performance tradeoffs, API quirks, or bugs discovered
+     during implementation. Future agent sessions will read this to avoid repeating
+     mistakes. -->
+
+_None yet._
+LIVING_SURPRISES
+        _appended=true
+      fi
+
+      if ! grep -q "## Decision Log" bmad/config/templates/epic-template.md; then
+        cat >> bmad/config/templates/epic-template.md << 'LIVING_DECISIONS'
+
+## Decision Log
+
+<!-- Every significant design decision with rationale. When an agent or engineer
+     makes a choice that wasn't obvious, record it here so future sessions
+     understand WHY. -->
+
+| Date | Decision | Rationale | Alternatives Considered |
+|------|----------|-----------|------------------------|
+| | | | |
+LIVING_DECISIONS
+        _appended=true
+      fi
+
+      if ! grep -q "## Outcomes" bmad/config/templates/epic-template.md; then
+        cat >> bmad/config/templates/epic-template.md << 'LIVING_OUTCOMES'
+
+## Outcomes & Retrospective
+
+<!-- Summary at major milestones or epic completion. Compare the actual result
+     against the original Business Value statement. What worked? What would you
+     do differently? -->
+
+_To be filled at epic completion._
+LIVING_OUTCOMES
+        _appended=true
+      fi
+
+      if [[ "${_appended}" == true ]]; then
+        MODIFIED_DESCS+=("bmad/config/templates/epic-template.md (living-document sections appended)")
+        success "Living-document sections added to epic template."
+      else
+        rm -f "${_epic_backup}"
+      fi
+    fi
+  fi
+
+  # ─── Summary ──────────────────────────────────────────────────────────
+  echo ""
+  echo -e "${GREEN}${BOLD}╔══════════════════════════════════════════╗${NC}"
+  echo -e "${GREEN}${BOLD}║         BMAD Upgrade Complete             ║${NC}"
+  echo -e "${GREEN}${BOLD}╚══════════════════════════════════════════╝${NC}"
+  echo ""
+
+  if [[ ${#CREATED_DESCS[@]} -gt 0 ]]; then
+    echo -e "${BOLD}Files created:${NC}"
+    for item in ${CREATED_DESCS[@]+"${CREATED_DESCS[@]}"}; do
+      echo -e "  ${GREEN}+${NC} ${item}"
+    done
+    echo ""
+  fi
+
+  if [[ ${#MODIFIED_DESCS[@]} -gt 0 ]]; then
+    echo -e "${BOLD}Files modified:${NC}"
+    for item in ${MODIFIED_DESCS[@]+"${MODIFIED_DESCS[@]}"}; do
+      echo -e "  ${YELLOW}~${NC} ${item}"
+    done
+    echo ""
+  fi
+
+  echo -e "${BOLD}Recommended next steps:${NC}"
+  for item in ${CREATED_DESCS[@]+"${CREATED_DESCS[@]}"}; do
+    case "${item}" in
+      ARCHITECTURE*) echo "  • Edit ARCHITECTURE.md to describe your system's structure" ;;
+      *golden-principles*) echo "  • Customize golden-principles.md for your project's taste" ;;
+      *core-beliefs*) echo "  • Review core-beliefs.md and adjust operating principles" ;;
+      *QUALITY_SCORE*) echo "  • Set initial quality scores in QUALITY_SCORE.md" ;;
+      *tech-debt*) echo "  • Log known tech debt in tech-debt-tracker.md" ;;
+      "docs/ directory"*) echo "  • Populate docs/ with design documents and references" ;;
+      *lints*) echo "  • Customize lint scripts in lints/ for your architecture's layer boundaries" ;;
+    esac
+  done
+  for item in ${MODIFIED_DESCS[@]+"${MODIFIED_DESCS[@]}"}; do
+    case "${item}" in
+      *Knowledge*) echo "  • Review Knowledge Map in CLAUDE.md and add project-specific entries" ;;
+      *structural*) echo "  • Enable structural_validation rules in core-config.yaml when ready" ;;
+      *living*) echo "  • Use living-document sections in future epics" ;;
+    esac
+  done
+  echo "  • Run /configure to auto-detect remaining settings"
+  echo ""
+
+  exit 0
+fi
+
+# ─── Interactive prompts ───────────────────────────────────────────────────────
+DEFAULT_NAME="$(basename "${REPO_ROOT}")"
+
+if [[ -z "${PROJECT_NAME}" ]] && [[ "${NON_INTERACTIVE}" == false ]]; then
+  prompt "Project name? [${DEFAULT_NAME}]"
+  read -r input
+  PROJECT_NAME="${input:-${DEFAULT_NAME}}"
+fi
+PROJECT_NAME="${PROJECT_NAME:-${DEFAULT_NAME}}"
+
+if [[ -z "${DESCRIPTION}" ]] && [[ "${NON_INTERACTIVE}" == false ]]; then
+  prompt "One-line project description?"
+  read -r DESCRIPTION
+fi
+DESCRIPTION="${DESCRIPTION:-A software project using BMAD story-driven development.}"
+
+if [[ -z "${PRIMARY_STACK}" ]] && [[ "${NON_INTERACTIVE}" == false ]]; then
+  echo ""
+  echo "  1) python"
+  echo "  2) typescript"
+  echo "  3) go"
+  echo "  4) other"
+  prompt "Primary language? [1]"
+  read -r stack_choice
+  case "${stack_choice}" in
+    2) PRIMARY_STACK="typescript" ;;
+    3) PRIMARY_STACK="go" ;;
+    4) PRIMARY_STACK="other" ;;
+    *) PRIMARY_STACK="python" ;;
+  esac
+fi
+PRIMARY_STACK="${PRIMARY_STACK:-python}"
+
+if [[ -z "${SPECIALISTS_RAW}" ]] && [[ "${NON_INTERACTIVE}" == false ]]; then
+  echo ""
+  echo "  Available specialists: backend, frontend, data, qa, infra"
+  prompt "Which specialists? (comma-separated) [backend,qa]"
+  read -r SPECIALISTS_RAW
+fi
+SPECIALISTS_RAW="${SPECIALISTS_RAW:-backend,qa}"
+
+# ─── Architecture pattern ────────────────────────────────────────────────────
+if [[ -z "${ARCH_PATTERN}" ]] && [[ "${NON_INTERACTIVE}" == false ]]; then
+  echo ""
+  echo "  1) monolith"
+  echo "  2) monorepo"
+  echo "  3) microservices"
+  echo "  4) serverless"
+  echo "  5) library/package"
+  prompt "Architecture pattern? [1]"
+  read -r arch_choice
+  case "${arch_choice}" in
+    2) ARCH_PATTERN="monorepo" ;;
+    3) ARCH_PATTERN="microservices" ;;
+    4) ARCH_PATTERN="serverless" ;;
+    5) ARCH_PATTERN="library" ;;
+    *) ARCH_PATTERN="monolith" ;;
+  esac
+fi
+ARCH_PATTERN="${ARCH_PATTERN:-monolith}"
+
+# ─── Database ────────────────────────────────────────────────────────────────
+if [[ -z "${DATABASE}" ]] && [[ "${NON_INTERACTIVE}" == false ]]; then
+  echo ""
+  echo "  1) postgres"
+  echo "  2) mysql"
+  echo "  3) sqlite"
+  echo "  4) mongodb"
+  echo "  5) none"
+  prompt "Database? [5]"
+  read -r db_choice
+  case "${db_choice}" in
+    1) DATABASE="postgres" ;;
+    2) DATABASE="mysql" ;;
+    3) DATABASE="sqlite" ;;
+    4) DATABASE="mongodb" ;;
+    *) DATABASE="none" ;;
+  esac
+fi
+DATABASE="${DATABASE:-none}"
+
+# ─── Stack defaults ────────────────────────────────────────────────────────────
+case "${PRIMARY_STACK}" in
+  python)
+    TEST_CMD="pytest"
+    LINT_CMD="ruff check ."
+    FORMAT_CHECK_CMD="ruff format --check ."
+    FORMAT_FIX_CMD="ruff format ."
+    ENV_ACTIVATE_CMD="source venv/bin/activate"
+    DEPS_INSTALL_CMD="pip install -r requirements.txt"
+    APP_LAUNCH_CMD="python main.py  # or: streamlit run app.py / uvicorn app:app"
+    SETUP_CMDS="python -m venv venv\nsource venv/bin/activate\npip install -r requirements.txt"
+    ;;
+  typescript)
+    TEST_CMD="npm test"
+    LINT_CMD="npx eslint ."
+    FORMAT_CHECK_CMD="npx prettier --check ."
+    FORMAT_FIX_CMD="npx prettier --write ."
+    ENV_ACTIVATE_CMD="# (no activation needed)"
+    DEPS_INSTALL_CMD="npm install"
+    APP_LAUNCH_CMD="npm run dev"
+    SETUP_CMDS="npm install"
+    ;;
+  go)
+    TEST_CMD="go test ./..."
+    LINT_CMD="golangci-lint run"
+    FORMAT_CHECK_CMD='files=$(gofmt -l .) && test -z "$files"'
+    FORMAT_FIX_CMD="gofmt -w ."
+    ENV_ACTIVATE_CMD="# (no activation needed)"
+    DEPS_INSTALL_CMD="go mod download"
+    APP_LAUNCH_CMD="go run main.go"
+    SETUP_CMDS="go mod download"
+    ;;
+  *)
+    TEST_CMD="make test"
+    LINT_CMD="make lint"
+    FORMAT_CHECK_CMD="make format-check"
+    FORMAT_FIX_CMD="make format"
+    ENV_ACTIVATE_CMD="# configure for your stack"
+    DEPS_INSTALL_CMD="# install dependencies"
+    APP_LAUNCH_CMD="# launch command"
+    SETUP_CMDS="# setup steps"
+    ;;
+esac
+
+# ─── Parse specialists ─────────────────────────────────────────────────────────
+IFS=',' read -ra SPECIALIST_LIST <<< "${SPECIALISTS_RAW}"
+SPECIALIST_LIST=("${SPECIALIST_LIST[@]// /}")  # trim spaces
+
+[[ "${#SPECIALIST_LIST[@]}" -gt 0 ]] || error "No specialist names supplied"
+for spec in "${SPECIALIST_LIST[@]}"; do
+  [[ "$spec" =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ ]] || error "Invalid specialist: $spec"
+done
+
+# ─── Framework-specific prompts (conditional on specialists) ─────────────────
+if [[ "${NON_INTERACTIVE}" == false ]]; then
+  for spec in "${SPECIALIST_LIST[@]}"; do
+    case "${spec}" in
+      backend)
+        if [[ -z "${BACKEND_FRAMEWORK}" ]]; then
+          echo ""
+          prompt "Backend framework? (e.g., fastapi, django, express, gin) [${PRIMARY_STACK} default]"
+          read -r BACKEND_FRAMEWORK
+        fi
+        ;;
+      frontend)
+        if [[ -z "${FRONTEND_FRAMEWORK}" ]]; then
+          echo ""
+          prompt "Frontend framework? (e.g., react, vue, angular, svelte, nextjs) []"
+          read -r FRONTEND_FRAMEWORK
+        fi
+        ;;
+      data)
+        if [[ -z "${DATA_TOOLS}" ]]; then
+          echo ""
+          prompt "Data tools? (e.g., pandas, sqlalchemy, spark, dbt) []"
+          read -r DATA_TOOLS
+        fi
+        ;;
+    esac
+  done
+fi
+
+# Set defaults based on stack if not provided
+if [[ -z "${BACKEND_FRAMEWORK}" ]]; then
+  case "${PRIMARY_STACK}" in
+    python)     BACKEND_FRAMEWORK="Python" ;;
+    typescript) BACKEND_FRAMEWORK="TypeScript" ;;
+    go)         BACKEND_FRAMEWORK="Go" ;;
+    *)          BACKEND_FRAMEWORK="${PRIMARY_STACK}" ;;
+  esac
+fi
+FRONTEND_FRAMEWORK="${FRONTEND_FRAMEWORK:-}"
+DATA_TOOLS="${DATA_TOOLS:-}"
+
+# ─── Auto-detect key directories ─────────────────────────────────────────────
+DETECTED_DIRS=""
+for dir in src server web lib app api cmd pkg internal tests test spec public; do
+  [[ -d "${dir}" ]] && DETECTED_DIRS="${DETECTED_DIRS} ${dir}/"
+done
+
+if [[ -n "${DETECTED_DIRS}" ]] && [[ "${NON_INTERACTIVE}" == false ]]; then
+  info "Detected directories:${DETECTED_DIRS}"
+  prompt "Include in key files? [Y/n]"
+  read -r confirm
+  [[ "${confirm}" =~ ^[Nn]$ ]] && DETECTED_DIRS=""
+fi
+
+# ─── Portable capitalize helper ───────────────────────────────────────────────
+capitalize() { echo "$1" | awk '{print toupper(substr($0,1,1)) substr($0,2)}'; }
+
+# ─── Build architecture summary ──────────────────────────────────────────────
+ARCH_CAP="$(capitalize "${ARCH_PATTERN}")"
+ARCH_DESC="${ARCH_CAP} ${PRIMARY_STACK} application"
+[[ "${BACKEND_FRAMEWORK}" != "${PRIMARY_STACK}" ]] && [[ "${BACKEND_FRAMEWORK}" != "Python" ]] && [[ "${BACKEND_FRAMEWORK}" != "TypeScript" ]] && [[ "${BACKEND_FRAMEWORK}" != "Go" ]] && ARCH_DESC="${ARCH_CAP} ${BACKEND_FRAMEWORK} application"
+[[ "${DATABASE}" != "none" ]] && ARCH_DESC="${ARCH_DESC} with ${DATABASE}"
+ARCH_DESC="${ARCH_DESC}."
+
+# Build tech stack table rows
+TECH_STACK_ROWS="| Language | ${PRIMARY_STACK} |"
+[[ -n "${BACKEND_FRAMEWORK}" ]] && TECH_STACK_ROWS="${TECH_STACK_ROWS}\n| Backend  | ${BACKEND_FRAMEWORK} |"
+[[ -n "${FRONTEND_FRAMEWORK}" ]] && TECH_STACK_ROWS="${TECH_STACK_ROWS}\n| Frontend | ${FRONTEND_FRAMEWORK} |"
+[[ "${DATABASE}" != "none" ]] && TECH_STACK_ROWS="${TECH_STACK_ROWS}\n| Database | ${DATABASE} |"
+[[ -n "${DATA_TOOLS}" ]] && TECH_STACK_ROWS="${TECH_STACK_ROWS}\n| Data     | ${DATA_TOOLS} |"
+
+# Build key files table rows from detected dirs
+KEY_FILES_ROWS=""
+_kf_sep=""
+for dir in ${DETECTED_DIRS}; do
+  case "${dir}" in
+    src/)      KEY_FILES_ROWS="${KEY_FILES_ROWS}${_kf_sep}| Source Code | \`${dir}\` |" ;;
+    server/)   KEY_FILES_ROWS="${KEY_FILES_ROWS}${_kf_sep}| Server | \`${dir}\` |" ;;
+    web/)      KEY_FILES_ROWS="${KEY_FILES_ROWS}${_kf_sep}| Web Frontend | \`${dir}\` |" ;;
+    lib/)      KEY_FILES_ROWS="${KEY_FILES_ROWS}${_kf_sep}| Library | \`${dir}\` |" ;;
+    app/)      KEY_FILES_ROWS="${KEY_FILES_ROWS}${_kf_sep}| Application | \`${dir}\` |" ;;
+    api/)      KEY_FILES_ROWS="${KEY_FILES_ROWS}${_kf_sep}| API | \`${dir}\` |" ;;
+    cmd/)      KEY_FILES_ROWS="${KEY_FILES_ROWS}${_kf_sep}| CLI/Commands | \`${dir}\` |" ;;
+    tests/|test/|spec/) KEY_FILES_ROWS="${KEY_FILES_ROWS}${_kf_sep}| Tests | \`${dir}\` |" ;;
+    public/)   KEY_FILES_ROWS="${KEY_FILES_ROWS}${_kf_sep}| Static Assets | \`${dir}\` |" ;;
+    *)         KEY_FILES_ROWS="${KEY_FILES_ROWS}${_kf_sep}| ${dir%/} | \`${dir}\` |" ;;
+  esac
+  _kf_sep="\n"
+done
+
+export PROJECT_NAME PROJECT_DOMAIN="$PROJECT_NAME" PROJECT_DESCRIPTION="$DESCRIPTION"
+export PRIMARY_LANGUAGE="$PRIMARY_STACK" ARCHITECTURE_SUMMARY="$ARCH_DESC"
+export TEST_COMMAND="$TEST_CMD" TEST_FRAMEWORK="${TEST_CMD%% *}" LINT_COMMAND="$LINT_CMD"
+export FORMAT_CHECK_COMMAND="$FORMAT_CHECK_CMD" FORMAT_FIX_COMMAND="$FORMAT_FIX_CMD"
+export APP_LAUNCH_COMMAND="$APP_LAUNCH_CMD" ENV_ACTIVATE_CMD DEPS_INSTALL_CMD
+export SETUP_COMMANDS="${SETUP_CMDS//\\n/$'\n'}"
+export TECH_STACK_TABLE="${TECH_STACK_ROWS//\\n/$'\n'}"
+export KEY_FILES_TABLE="${KEY_FILES_ROWS//\\n/$'\n'}"
+
+# ─── Create directory structure ────────────────────────────────────────────────
+info "Creating BMAD directory structure..."
+mkdir -p bmad/config/workflows
+mkdir -p bmad/config/tasks
+mkdir -p bmad/config/templates
+mkdir -p bmad/config/checklists
+mkdir -p bmad/config/agents/active
+mkdir -p bmad/epics
+
+# ─── Copy or reference template files ──────────────────────────────────────────
+if [[ "${REFERENCE_MODE}" == true ]]; then
+  info "Creating source.yaml reference (shared files resolve from framework — experimental)..."
+
+  # Escape YAML scalar values: backslashes, double quotes, and newlines
+  _yaml_escape() {
+    local val="$1"
+    val="${val//\\/\\\\}"       # escape backslashes
+    val="${val//\"/\\\"}"       # escape double quotes
+    val="${val//$'\n'/\\n}"     # escape newlines
+    echo "\"${val}\""
+  }
+
+  cat > bmad/config/source.yaml << SRCEOF
+# BMAD Framework Source Reference
+# Shared files (workflows, tasks, templates, checklists) are resolved from the
+# framework template directory instead of being copied into the project.
+# Local overrides: place a file at the same relative path under bmad/config/
+# to override the framework version.
+# Default initialization copies shared files locally.
+#
+# NOTE: Referenced files may contain {{PLACEHOLDER}} tokens. When resolving
+# a referenced file, substitute placeholders using the project_values below.
+# Only placeholders whose keys exist in project_values are replaced; any other
+# {{VAR}} tokens not present in project_values must be left unchanged.
+framework:
+  template_dir: $(_yaml_escape "${TEMPLATE_DIR}")
+  resolve_order:
+    - local     # bmad/config/{path} — project-specific overrides
+    - framework # {template_dir}/{path} — shared framework files
+
+referenced_paths:
+  - workflows/
+  - tasks/
+  - templates/
+  - checklists/
+
+project_values:
+  PROJECT_NAME: $(_yaml_escape "${PROJECT_NAME}")
+  TEST_COMMAND: $(_yaml_escape "${TEST_CMD}")
+  LINT_COMMAND: $(_yaml_escape "${LINT_CMD}")
+  FORMAT_CHECK_COMMAND: $(_yaml_escape "${FORMAT_CHECK_CMD}")
+  APP_LAUNCH_COMMAND: $(_yaml_escape "${APP_LAUNCH_CMD}")
+  ENV_ACTIVATE_CMD: $(_yaml_escape "${ENV_ACTIVATE_CMD}")
+  DEPS_INSTALL_CMD: $(_yaml_escape "${DEPS_INSTALL_CMD}")
+SRCEOF
+  success "  Created bmad/config/source.yaml"
+else
+  info "Copying workflow, task, template, and checklist files..."
+  cp "${TEMPLATE_DIR}/workflows/"*.md bmad/config/workflows/
+  cp "${TEMPLATE_DIR}/tasks/"*.md bmad/config/tasks/
+  cp "${TEMPLATE_DIR}/templates/"* bmad/config/templates/
+  cp "${TEMPLATE_DIR}/checklists/"*.md bmad/config/checklists/
+
+  render bmad/config/checklists/*.md bmad/config/tasks/*.md bmad/config/workflows/*.md
+fi
+
+# ─── Copy ARCHITECTURE.md to repo root ─────────────────────────────────────────
+if [[ ! -f "ARCHITECTURE.md" ]]; then
+  if [[ -f "${TEMPLATE_DIR}/templates/architecture-template.md" ]]; then
+    info "Creating ARCHITECTURE.md..."
+    cp "${TEMPLATE_DIR}/templates/architecture-template.md" ARCHITECTURE.md
+    render ARCHITECTURE.md
+    success "ARCHITECTURE.md created at repo root. Customize it for your project."
+  fi
+else
+  warn "ARCHITECTURE.md already exists — skipping."
+fi
+
+# ─── Copy golden-principles.md to bmad/config/ ──────────────────────────────
+if [[ -f "${TEMPLATE_DIR}/templates/golden-principles.md" ]]; then
+  info "Creating golden-principles.md..."
+  cp "${TEMPLATE_DIR}/templates/golden-principles.md" bmad/config/golden-principles.md
+  render bmad/config/golden-principles.md
+  success "bmad/config/golden-principles.md created."
+fi
+
+# Replace placeholders in copied files (portable mode only)
+if [[ "${REFERENCE_MODE}" != true ]]; then
+  # Replace specialist table in bmad-flow.md with actual specialist list
+  if [[ -f "bmad/config/workflows/bmad-flow.md" ]]; then
+    FLOW_TABLE_TMP=$(mktemp)
+    for spec in "${SPECIALIST_LIST[@]}"; do
+      spec_cap="$(capitalize "${spec}")"
+      echo "| **${spec_cap} Specialist** | ${spec_cap} domain expertise |" >> "${FLOW_TABLE_TMP}"
+    done
+
+    awk -v table_file="${FLOW_TABLE_TMP}" '
+      /<!-- TODO:.*Replace with your active specialists/ {
+        while ((getline line < table_file) > 0) print line
+        close(table_file)
+        # Consume rest of multi-line HTML comment
+        if ($0 !~ /-->/) { while (getline > 0 && $0 !~ /-->/) {} }
+        next
+      }
+      { print }
+    ' "bmad/config/workflows/bmad-flow.md" > "bmad/config/workflows/bmad-flow.md.tmp" && \
+      mv "bmad/config/workflows/bmad-flow.md.tmp" "bmad/config/workflows/bmad-flow.md"
+
+    rm -f "${FLOW_TABLE_TMP}"
+  fi
+fi
+
+# ─── Derive test framework name ─────────────────────────────────────────────
+TEST_FRAMEWORK="${TEST_CMD%% *}"
+
+# ─── Render specialist agents from template + config ─────────────────────────
+info "Setting up specialist agents: ${SPECIALISTS_RAW}..."
+SPEC_TEMPLATE="${TEMPLATE_DIR}/agents/specialist-template.md"
+SPEC_CONFIG="${TEMPLATE_DIR}/agents/specialist-config.yaml"
+
+for spec in "${SPECIALIST_LIST[@]}"; do
+  dest="bmad/config/agents/active/${spec}-specialist.md"
+  if [[ -f "${dest}" ]]; then
+    warn "  Skipping ${spec}-specialist.md (already exists, preserving customizations)"
+  elif [[ -f "${SPEC_TEMPLATE}" ]] && [[ -f "${SPEC_CONFIG}" ]] && render_specialist "${spec}" "${SPEC_CONFIG}" "${SPEC_TEMPLATE}" "${dest}"; then
+    # Replace remaining project-level placeholders
+    render "${dest}"
+    success "  Created ${dest}"
+  else
+    # Fallback: specialist not in config — create minimal file
+    warn "  No config found for '${spec}' — creating blank agent file"
+    SPEC_CAP="$(capitalize "${spec}")"
+    cat > "${dest}" << EOF
+# ${SPEC_CAP} Specialist - ${PROJECT_NAME}
+
+ACTIVATION-NOTICE: Load this persona when working on ${spec} concerns.
+
+**Domain**: ${spec}
+**Project**: ${PROJECT_NAME}
+
+## Expertise
+- [Define ${spec} focus areas]
+
+## Quality Gates
+- [ ] [Define ${spec}-specific quality criteria]
+EOF
+  fi
+done
+
+# ─── Create BMAD Master ────────────────────────────────────────────────────────
+if [[ ! -f "bmad/config/agents/bmad-master.md" ]]; then
+  info "Creating BMAD Master agent..."
+  cp "${TEMPLATE_DIR}/agents/bmad-master.md" bmad/config/agents/bmad-master.md
+
+  render "bmad/config/agents/bmad-master.md"
+
+  # Build specialist content files for awk-based replacement
+  SPEC_LIST_TMP=$(mktemp)
+  SPEC_TABLE_TMP=$(mktemp)
+
+  for spec in "${SPECIALIST_LIST[@]}"; do
+    echo "    - active/${spec}-specialist.md" >> "${SPEC_LIST_TMP}"
+  done
+
+  {
+    echo "| Agent | Focus Area |"
+    echo "|-------|------------|"
+    for spec in "${SPECIALIST_LIST[@]}"; do
+      spec_cap="$(capitalize "${spec}")"
+      echo "| **${spec_cap} Specialist** | ${spec_cap} domain expertise |"
+    done
+  } > "${SPEC_TABLE_TMP}"
+
+  # Replace {{SPECIALIST_AGENTS_LIST}} and {{SPECIALIST_AGENTS_TABLE}} using awk
+  awk -v list_file="${SPEC_LIST_TMP}" -v table_file="${SPEC_TABLE_TMP}" '
+    /\{\{SPECIALIST_AGENTS_LIST\}\}/ {
+      while ((getline line < list_file) > 0) print line
+      close(list_file)
+      next
+    }
+    /\{\{SPECIALIST_AGENTS_TABLE\}\}/ {
+      while ((getline line < table_file) > 0) print line
+      close(table_file)
+      next
+    }
+    { print }
+  ' "bmad/config/agents/bmad-master.md" > "bmad/config/agents/bmad-master.md.tmp" && \
+    mv "bmad/config/agents/bmad-master.md.tmp" "bmad/config/agents/bmad-master.md"
+
+  rm -f "${SPEC_LIST_TMP}" "${SPEC_TABLE_TMP}"
+
+  # Append specialist reference list to BMAD master
+  {
+    echo ""
+    echo "### Active Specialists"
+    for spec in "${SPECIALIST_LIST[@]}"; do
+      echo "- $(capitalize "${spec}") Specialist: see \`bmad/config/agents/active/${spec}-specialist.md\`"
+    done
+  } >> bmad/config/agents/bmad-master.md
+fi
+
+# ─── Create core-config.yaml ────────────────────────────────────────────────────
+info "Creating core-config.yaml..."
+
+cp "${TEMPLATE_DIR}/core-config.yaml.template" bmad/config/core-config.yaml
+render bmad/config/core-config.yaml
+# Append specialists section to core-config
+echo "" >> bmad/config/core-config.yaml
+echo "specialists:" >> bmad/config/core-config.yaml
+for spec in "${SPECIALIST_LIST[@]}"; do
+  echo "  - \"${spec}\"" >> bmad/config/core-config.yaml
+done
+
+# ─── Full docs/ scaffold (--full flag) ─────────────────────────────────────────
+if [[ "${FULL_SCAFFOLD}" == true ]]; then
+  info "Scaffolding full docs/ knowledge base..."
+  mkdir -p docs/design-docs docs/exec-plans/active docs/exec-plans/completed \
+           docs/product-specs docs/references docs/generated
+
+  # Copy and customize template files
+  _docs_templates=(
+    "docs/design-docs/core-beliefs.md"
+    "docs/design-docs/index.md"
+    "docs/product-specs/index.md"
+    "docs/references/README.md"
+    "docs/exec-plans/tech-debt-tracker.md"
+    "docs/QUALITY_SCORE.md"
+  )
+  for _tpl in "${_docs_templates[@]}"; do
+    if [[ -f "${TEMPLATE_DIR}/${_tpl}" && ! -e "$_tpl" ]]; then
+      cp "${TEMPLATE_DIR}/${_tpl}" "${_tpl}"
+      render "$_tpl"
+    fi
+  done
+
+  # Ensure generated/ dir is tracked even when empty
+  [[ -f docs/generated/.gitkeep ]] || touch docs/generated/.gitkeep
+
+  success "docs/ directory scaffolded: design-docs, exec-plans, product-specs, references, generated"
+
+  # ─── Lint scaffold (part of --full) ──────────────────────────────────────────
+  info "Scaffolding lints/ directory..."
+  _scaffold_lints "${PRIMARY_STACK}"
+  success "lints/ directory scaffolded with ${PRIMARY_STACK:-python} starter scripts"
+fi
+
+# ─── Generate CLAUDE.md ────────────────────────────────────────────────────────
+if [[ -f "CLAUDE.md" ]]; then
+  warn "CLAUDE.md already exists — skipping generation. Edit manually or delete and re-run."
+else
+  info "Generating CLAUDE.md..."
+  cp "${TEMPLATE_DIR}/CLAUDE.md.template" CLAUDE.md
+  render CLAUDE.md
+
+  success "CLAUDE.md created with detected settings. Review and customize as needed."
+fi
+
+if [[ ! -e AGENTS.md && ! -L AGENTS.md ]]; then
+  cp "$TEMPLATE_DIR/AGENTS.md.template" AGENTS.md
+fi
+
+# ─── Gitignore prompt ─────────────────────────────────────────────────────────
+if [[ -z "${GITIGNORE_BMAD}" ]] && [[ "${NON_INTERACTIVE}" == false ]]; then
+  echo ""
+  prompt "Add BMAD files to .gitignore? (recommended for existing/corporate repos) [y/N]"
+  read -r gi_confirm
+  [[ "${gi_confirm}" =~ ^[Yy]$ ]] && GITIGNORE_BMAD="yes" || GITIGNORE_BMAD="no"
+fi
+GITIGNORE_BMAD="${GITIGNORE_BMAD:-no}"
+
+patterns=('bmad/epics/*/stories/.draft/')
+if [[ "$GITIGNORE_BMAD" == yes ]]; then
+  patterns=(CLAUDE.md AGENTS.md bmad/)
+fi
+for pattern in "${patterns[@]}"; do
+  if ! grep -Fqx "$pattern" .gitignore 2>/dev/null; then
+    printf '\n%s\n' "$pattern" >> .gitignore
+  fi
+done
+
+# ─── Summary ─────────────────────────────────────────────────────────────────
+echo ""
+echo -e "${GREEN}${BOLD}✓ BMAD initialized for: ${PROJECT_NAME}${NC}"
+echo ""
+echo -e "${BOLD}Configuration:${NC}"
+echo "  Project:       ${PROJECT_NAME}"
+echo "  Stack:         ${PRIMARY_STACK}${BACKEND_FRAMEWORK:+ ($BACKEND_FRAMEWORK)}"
+echo "  Architecture:  ${ARCH_PATTERN}"
+echo "  Database:      ${DATABASE}"
+echo "  Specialists:   ${SPECIALISTS_RAW}"
+echo ""
+echo -e "${BOLD}Created:${NC}"
+echo "  bmad/config/workflows/     — lifecycle workflows"
+echo "  bmad/config/tasks/         — task definitions"
+echo "  bmad/config/templates/     — epic + story templates"
+echo "  bmad/config/checklists/    — pre/post work checklists"
+echo "  bmad/config/agents/        — BMAD master + specialist stubs"
+echo "  bmad/config/golden-principles.md — code taste rules"
+echo "  bmad/epics/                 — empty, ready for first epic"
+[[ ! -f "ARCHITECTURE.md" ]] || echo "  ARCHITECTURE.md             — architecture documentation (edit this!)"
+[[ ! -f "CLAUDE.md" ]] || echo "  CLAUDE.md                   — project instructions (edit this!)"
+[[ "${FULL_SCAFFOLD}" == true ]] && echo "  docs/                       — knowledge base (design-docs, exec-plans, etc.)"
+[[ "${FULL_SCAFFOLD}" == true ]] && echo "  lints/                      — custom structural validation scripts"
+echo ""
+echo -e "${BOLD}Next steps:${NC}"
+echo '  Review CLAUDE.md, AGENTS.md, ARCHITECTURE.md and bmad/config/core-config.yaml.'
+echo '  Claude Code or OpenCode: /configure then /epic <your-first-feature>'
+echo '  Codex: $configure then $epic <your-first-feature>'
