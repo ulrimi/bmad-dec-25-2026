@@ -12,6 +12,7 @@ Snapshot taken 2026-12-25. Git revisions identify the harness more reliably than
 ## Installed sources
 
 - The original local framework checkout was on `framework/review-redesign`. Local `main` was at `601acc3`. The global Claude commands, templates, instructions and both scripts used links into that checkout. Its untracked `merge.md` was included separately.
+- The shell also had standalone `claude-feature` and `codex-feature` launchers in `~/.local/bin`. The harness uses the framework's Claude variant with `AGENTS.md` support and the standalone Codex launcher. Both verify the worktree before resuming it.
 - Eighteen matching Codex skills were in `~/.agents/skills`. `merge` and `phased-review` came from `~/.codex/skills`. Its `max-review` entry linked back to `~/.agents/skills`. Four additional names came from Claude commands only, `configure`, `maintain`, `plan` and `score`.
 - No dedicated OpenCode command or skill directory was present. The new installer supplies slash commands and uses the same skills as Codex.
 

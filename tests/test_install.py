@@ -26,8 +26,8 @@ class Installation(unittest.TestCase):
         self.uninstaller = ROOT / "uninstall.sh"
         self.init = self.home / ".local/bin/init-bmad"
 
-    def call(self, *args, ok=True):
-        result = subprocess.run(args, cwd=self.project, env=dict(os.environ, HOME=str(self.home)),
+    def call(self, *args, ok=True, **env):
+        result = subprocess.run(args, cwd=self.project, env=dict(os.environ, HOME=str(self.home), **env),
                                 text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result.stdout
@@ -66,15 +66,70 @@ class Installation(unittest.TestCase):
         self.call(self.installer)
         self.assertFalse((self.home / ".agents").exists())
         self.call(self.home / ".claude/scripts/init-bmad", "--help")
+        self.assertTrue((self.home / ".claude/scripts/claude-feature").is_file())
+        self.assertTrue((self.home / ".local/bin/claude-feature").is_file())
+        self.assertFalse((self.home / ".local/bin/codex-feature").exists())
         self.call(self.uninstaller)
         self.call(self.installer, "--provider", "opencode", "--copy")
         self.assertFalse((self.home / ".agents").exists())
         self.assertTrue((self.home / ".config/opencode/skills/merge/SKILL.md").exists())
+        self.assertFalse(list((self.home / ".local/bin").glob("*-feature")))
         self.call(self.uninstaller)
         self.call(self.installer, "--providers", "codex")
         self.assertFalse((self.home / ".config/opencode/commands/merge.md").exists())
+        self.assertFalse((self.home / ".local/bin/claude-feature").exists())
+        self.assertTrue((self.home / ".local/bin/codex-feature").is_file())
         self.assertTrue((self.home / ".agents/skills/merge/SKILL.md").exists())
         self.call(self.installer, "--provider", "unknown", ok=False)
+
+    def test_feature_launchers(self):
+        self.call("git", "symbolic-ref", "HEAD", "refs/heads/main")
+        self.call("git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                  "commit", "--allow-empty", "-qm", "initial")
+        bin_dir = self.home / ".local/bin"
+        bin_dir.mkdir(parents=True)
+        # Never resolve the user's real provider binaries, even on a failing test.
+        path = f"{bin_dir}:/usr/bin:/bin"
+        flags = {"claude": "--dangerously-skip-permissions",
+                 "codex": "--dangerously-bypass-approvals-and-sandbox"}
+        for provider in flags:
+            stub = bin_dir / provider
+            stub.write_text(
+                '#!/bin/bash\nset -eu\n'
+                f'test "${provider.upper()}_WORKTREE" = "$PWD"\n'
+                f'echo "ran {provider} ${provider.upper()}_FEATURE $(git branch --show-current) [$*]"\n'
+                'pwd -P\n'
+            )
+            stub.chmod(0o755)
+        (self.project / "AGENTS.md").write_text("local context")
+        for mode, providers in (("--copy", ("claude", "codex")), ("--link", ("codex", "claude"))):
+            with self.subTest(mode=mode):
+                self.assertIn("$HOME/.local/bin", self.call(self.installer, "--all", mode))
+                tree = self.home / "test project-test"
+                self.call("git", "init", "-q", tree)
+                self.call("git", "-C", tree, "symbolic-ref", "HEAD", "refs/heads/feature/test")
+                for provider in providers:
+                    self.call(provider + "-feature", "--yolo", "test", PATH=path, ok=False)
+                tree.rename(self.home / ("unrelated" + mode))
+                for provider in providers:
+                    command = provider + "-feature"
+                    self.assertEqual((bin_dir / command).is_symlink(), mode == "--link")
+                    output = self.call(command, "--yolo", "test", PATH=path)
+                    self.assertIn(f"ran {provider} test feature/test [{flags[provider]}]", output)
+                    self.assertIn(str(tree.resolve()), output)
+                    output = self.call(command, "test", PATH=path)
+                    self.assertIn(f"ran {provider} test feature/test []", output)
+                self.assertEqual((tree / "AGENTS.md").read_text(), "local context")
+                self.assertFalse((tree / "bmad").is_symlink())
+                self.assertEqual(self.call("git", "branch", "--show-current").strip(), "main")
+                self.call("git", "-C", tree, "switch", "--detach")
+                for provider in flags:
+                    output = self.call(provider + "-feature", "--yolo", "test", PATH=path, ok=False)
+                    self.assertNotIn("ran ", output)
+                self.call("git", "worktree", "remove", "--force", tree)
+                self.call("git", "branch", "-d", "feature/test")
+                self.call(self.uninstaller)
+                self.assertFalse(list(bin_dir.glob("*-feature")))
 
     def test_conflicts_and_uninstall(self):
         commands = self.home / ".claude/commands"

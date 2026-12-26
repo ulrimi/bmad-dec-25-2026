@@ -45,6 +45,10 @@ def assets(providers, *, native=False):
                      "scripts/init-bmad", "skills/phased-deep-review"):
             yield ".claude/" + name, CLAUDE / name
 
+        yield ".local/bin/claude-feature", CLAUDE / "scripts/claude-feature"
+    if "codex" in providers:
+        yield ".local/bin/codex-feature", CLAUDE / "scripts/codex-feature"
+
     if providers & {"codex", "opencode"}:
         yield ".local/bin/init-bmad", CLAUDE / "scripts/init-bmad"
         yield ".local/share/bmad/bmad-template", CLAUDE / "bmad-template"
@@ -205,8 +209,10 @@ def main():
     if removing and not records and not args.dry_run and MANIFEST.exists():
         MANIFEST.unlink()
     if not removing:
-        folder = ".claude/scripts" if "claude" in args.providers else ".local/bin"
-        print(f'Add to your shell if needed: export PATH="$HOME/{folder}:$PATH"')
+        folders = "$HOME/.local/bin"
+        if "claude" in args.providers:
+            folders = "$HOME/.claude/scripts:" + folders
+        print(f'Add to your shell if needed: export PATH="{folders}:$PATH"')
 
 
 if __name__ == "__main__":

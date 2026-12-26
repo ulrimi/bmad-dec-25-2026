@@ -30,7 +30,15 @@ if [ -z "$DEFAULT_BRANCH" ]; then
     git remote set-head origin --auto 2>/dev/null || true
     DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@')
 fi
-DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
+if [ -z "$DEFAULT_BRANCH" ]; then
+    if git show-ref --verify --quiet refs/heads/main; then
+        DEFAULT_BRANCH=main
+    elif git show-ref --verify --quiet refs/heads/master; then
+        DEFAULT_BRANCH=master
+    else
+        DEFAULT_BRANCH=$(git branch --show-current)
+    fi
+fi
 
 # Mode: "feature" (HITL) or "ralph" (autonomous)
 MODE="feature"
@@ -90,6 +98,18 @@ NOTES:
 EOF
 }
 
+# Never resume a different checkout, especially with --yolo.
+verify_worktree() {
+    local worktree=$1 branch=$2
+    if [[ -L "$worktree" || ! -f "$worktree/.git" ]] ||
+       [[ "$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir)" != \
+          "$(git -C "$MAIN_REPO" rev-parse --path-format=absolute --git-common-dir)" ]] ||
+       [[ "$(git -C "$worktree" symbolic-ref -q HEAD)" != "refs/heads/$branch" ]]; then
+        echo "Error: expected a registered worktree for $branch at $worktree" >&2
+        exit 1
+    fi
+}
+
 list_worktrees() {
     echo -e "${BLUE}Active worktrees for ${PROJECT}:${NC}"
     echo ""
@@ -146,6 +166,7 @@ remove_worktree() {
         exit 1
     fi
 
+    verify_worktree "$worktree" "$branch"
     echo -e "${YELLOW}Removing worktree: $worktree${NC}"
     echo -e "  Branch: $branch"
 
@@ -232,6 +253,7 @@ create_and_enter_worktree() {
     cd "$MAIN_REPO"
 
     if [ -d "$worktree" ]; then
+        verify_worktree "$worktree" "$branch"
         echo -e "${GREEN}Worktree exists: $worktree${NC}"
         echo "Entering existing worktree..."
     else
@@ -252,37 +274,16 @@ create_and_enter_worktree() {
         echo -e "${GREEN}Worktree created.${NC}"
     fi
 
-    # Symlink .claude config (only if not already in the worktree via git)
-    if [ ! -d "$worktree/.claude" ] && [ ! -L "$worktree/.claude" ]; then
-        echo "Symlinking .claude/ config..."
-        ln -s "$MAIN_REPO/.claude" "$worktree/.claude"
-    fi
-
-    # Symlink CLAUDE.md (only if not already in the worktree via git)
-    if [ ! -f "$worktree/CLAUDE.md" ] && [ ! -L "$worktree/CLAUDE.md" ]; then
-        echo "Symlinking CLAUDE.md..."
-        ln -s "$MAIN_REPO/CLAUDE.md" "$worktree/CLAUDE.md"
-    fi
-
-    if [[ -f "$MAIN_REPO/AGENTS.md" && ! -e "$worktree/AGENTS.md" && ! -L "$worktree/AGENTS.md" ]]; then
-        ln -s "$MAIN_REPO/AGENTS.md" "$worktree/AGENTS.md"
-    fi
-
-    # Symlink bmad/ only for HITL mode (Ralph doesn't use BMAD workflow)
-    if [ "$MODE" = "feature" ]; then
-        if [ ! -d "$worktree/bmad" ] && [ ! -L "$worktree/bmad" ]; then
-            echo "Symlinking bmad/..."
-            ln -s "$MAIN_REPO/bmad" "$worktree/bmad"
+    # Preserve checked-in files and avoid dangling links in plain Git repos.
+    local resource
+    for resource in .claude CLAUDE.md AGENTS.md bmad venv; do
+        if [[ "$resource" == bmad && "$MODE" == ralph ]]; then
+            continue
         fi
-    fi
-
-    # Symlink venv (so pytest/ruff work)
-    if [ ! -d "$worktree/venv" ] && [ ! -L "$worktree/venv" ]; then
-        if [ -d "$MAIN_REPO/venv" ]; then
-            echo "Symlinking venv/..."
-            ln -s "$MAIN_REPO/venv" "$worktree/venv"
+        if [[ -e "$MAIN_REPO/$resource" && ! -e "$worktree/$resource" && ! -L "$worktree/$resource" ]]; then
+            ln -s "$MAIN_REPO/$resource" "$worktree/$resource"
         fi
-    fi
+    done
 
     echo ""
     if [ "$MODE" = "ralph" ]; then
@@ -367,4 +368,8 @@ if [ -z "${1:-}" ]; then
     exit 1
 fi
 
+if [[ $# != 1 || ! "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ || "$1" == *..* ]]; then
+    echo "Error: supply one feature name using letters, numbers, dots, underscores or hyphens." >&2
+    exit 1
+fi
 create_and_enter_worktree "$1"

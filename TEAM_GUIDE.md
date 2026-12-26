@@ -4,8 +4,8 @@
 
 | Client | Installed files |
 | --- | --- |
-| Claude Code | Individual commands and phase directories in `~/.claude/commands/`, `~/.claude/skills/phased-deep-review/`, `~/.claude/CLAUDE.md`, `~/.claude/bmad-template/` and `~/.claude/scripts/{init-bmad,claude-feature}` |
-| Codex | `~/.agents/skills/<name>/SKILL.md` with supporting files where needed |
+| Claude Code | Individual commands and phase directories in `~/.claude/commands/`, `~/.claude/skills/phased-deep-review/`, `~/.claude/CLAUDE.md`, `~/.claude/bmad-template/`, `~/.claude/scripts/{init-bmad,claude-feature}` and `~/.local/bin/claude-feature` |
+| Codex | `~/.agents/skills/<name>/SKILL.md` with supporting files where needed, plus `~/.local/bin/codex-feature` |
 | OpenCode | `~/.config/opencode/commands/<name>.md` invokes the corresponding skill. OpenCode alone uses `~/.config/opencode/skills/`. A joint install shares `~/.agents/skills/` with Codex. |
 | Codex or OpenCode | `~/.local/bin/init-bmad` plus workflow sources, templates and the phased review runbook in `~/.local/share/bmad/` |
 | Installer | Ownership records and any explicit conflict backups in `~/.local/state/bmad-framework/` |
@@ -14,7 +14,7 @@ These paths use the clients' standard home directories. See the [Claude Code com
 
 ## Keep an existing environment intact
 
-1. Check `type -a init-bmad` and `ls -ld ~/.claude/commands ~/.claude/bmad-template ~/.agents/skills ~/.codex/skills`. Save local edits, including untracked workflows. A symlink into a Git checkout changes when that checkout changes branches.
+1. Check `type -a init-bmad claude-feature codex-feature` and `ls -ld ~/.claude/commands ~/.claude/bmad-template ~/.agents/skills ~/.codex/skills`. Save local edits, including untracked workflows. A symlink into a Git checkout changes when that checkout changes branches.
 2. Try the new version with a disposable home first. Run these commands from the framework checkout.
 
 ```bash

@@ -68,80 +68,33 @@ Run `init-bmad --help` in a Git repository for all options. The default copies s
 
 For an existing `bmad/config/` project, preview missing additions with `init-bmad --upgrade --dry-run`, then select additions with `init-bmad --upgrade`. Re-initialization stops before overwriting the existing project. Legacy `bmad/qf-bmad/` projects retain their layout.
 
-## Parallel Development with `claude-feature`
+## Worktrees with `claude-feature` and `codex-feature`
 
-`claude-feature` creates isolated git worktrees so you can run multiple Claude Code sessions in parallel — each on its own branch, with its own working directory, sharing the same `.git` backend.
+Install both with `./install.sh --providers claude,codex --copy` or `./install.sh --all --copy`. Each provider also includes its launcher when installed alone. Put `~/.local/bin` on your PATH and install the corresponding provider CLI.
 
-### Basic Usage
+Run either command in a terminal from your main checkout after the first commit.
 
 ```bash
-# Create a worktree and launch Claude Code
-claude-feature my-feature
-# -> Creates project-my-feature/ on feature/my-feature branch
-# -> Symlinks .claude/, CLAUDE.md, AGENTS.md, bmad/, venv/ from main repo
-# -> Launches Claude Code interactively
-
-# Inside Claude Code:
-> /implement my-feature
+claude-feature --yolo test
+# or
+codex-feature --yolo test
 ```
 
-### Modes
+For a repo named `project`, both open `../project-test/` on `feature/test`. The first launch creates the worktree. The next launch can resume it with either provider. Use different names for parallel edits.
+
+**Use `--yolo` only in a trusted environment.** Claude receives `--dangerously-skip-permissions`. Codex receives `--dangerously-bypass-approvals-and-sandbox`. A Git worktree separates checked-out files but does not restrict access to your machine. Omit `--yolo` for normal provider settings.
 
 ```bash
-# HITL (default) — interactive, with permission prompts
-claude-feature my-feature
-
-# Yolo — interactive, but skips permission prompts
-claude-feature --yolo my-feature
-
-# Ralph — fully autonomous, skips permissions
-claude-feature --ralph my-feature
-```
-
-### Parallel Loops
-
-Run multiple features simultaneously in separate terminals:
-
-```bash
-# Terminal 1
 claude-feature frontend-redesign
-
-# Terminal 2
-claude-feature api-refactor
-
-# Terminal 3
+codex-feature api-refactor
 claude-feature --ralph test-coverage
 ```
 
-Each terminal gets an isolated worktree with its own branch. Changes don't interfere with each other.
+Claude sets `CLAUDE_FEATURE`, `CLAUDE_WORKTREE` and `CLAUDE_MODE`. It links missing local resources from the original checkout when available (`.claude/`, `CLAUDE.md`, `AGENTS.md`, `bmad/` and `venv/`). Changes through those links are shared. Claude's autonomous `--ralph` mode uses `ralph/<name>`, skips permissions and omits the BMAD link.
 
-### Management
+Codex sets `CODEX_FEATURE` and `CODEX_WORKTREE` and uses the files in the worktree. Commit any project instructions you want available in new Codex worktrees.
 
-```bash
-claude-feature --list              # Show all active worktrees
-claude-feature --remove my-feature # Remove a specific worktree (with safety checks)
-claude-feature --clean             # Remove all worktrees
-```
-
-### How It Works
-
-1. Creates a git worktree at `../project-name/` (sibling to main repo)
-2. Symlinks shared resources (`.claude/`, `CLAUDE.md`, `AGENTS.md`, `bmad/`, `venv/`) so Claude Code has full context
-3. Sets environment variables (`CLAUDE_FEATURE`, `CLAUDE_WORKTREE`, `CLAUDE_MODE`)
-4. Launches `claude` in the worktree directory
-5. After work is done: review changes, push, create PR, merge as normal
-
-### CLI Reference
-
-```
-claude-feature <name>              HITL worktree (feature/<name> branch)
-claude-feature --yolo <name>       HITL worktree (skip permissions)
-claude-feature --ralph <name>      Ralph worktree (ralph/<name> branch, autonomous)
-claude-feature --list              List all active worktrees
-claude-feature --remove <name>     Remove a specific worktree
-claude-feature --clean             Remove all non-main worktrees
-claude-feature --help              Show help
-```
+Both launchers support `--help`, `--list`, `--remove <name>` and `--clean`. Review `git worktree list` before cleanup. **`--clean` can forcibly remove other worktrees and uncommitted changes** after confirmation.
 
 ## Maintaining the harness
 
