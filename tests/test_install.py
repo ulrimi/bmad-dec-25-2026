@@ -160,6 +160,55 @@ class Installation(unittest.TestCase):
         self.assertTrue(commands.is_symlink())
         self.assertFalse((self.project / "merge.md").exists())
 
+    def assert_setup_epic(self, name, specialist):
+        epic = self.project / "bmad/epics/bmad-setup"
+        overview = (epic / "epic-overview.md").read_text()
+        story = epic / "stories/story-bs-001-adapt-bmad.md"
+        self.assertEqual(list((epic / "stories").glob("*.md")), [story])
+        self.assertIn(f"({story.relative_to(epic)})", overview)
+        body = story.read_text()
+        self.assertTrue(body.startswith("---\n"))
+        frontmatter = body.split("---\n", 2)[1].splitlines()
+        for field in ["id: bmad-setup-001", "epic: bmad-setup", "status: Ready",
+                      f'specialist: "{specialist}"', "depends_on: []"]:
+            self.assertIn(field, frontmatter)
+        agent = self.project / f"bmad/config/agents/active/{specialist}-specialist.md"
+        self.assertTrue(agent.is_file())
+        for doc in (overview, body):
+            self.assertIn(name, doc)
+            self.assertNotIn("{{", doc)
+        for section in ("agents/active/", "workflows/", "templates/"):
+            self.assertIn("bmad/config/" + section, body)
+        self.assertLess(body.index("## Repository reconnaissance"), body.index("## Implementation Guidance"))
+
+    def test_setup_upgrade(self):
+        self.call(self.installer, "--provider", "claude", "--link")
+        init = self.home / ".claude/scripts/init-bmad"
+        self.call(init, "--non-interactive", "--full", "--specialists", "mobile")
+        epic = self.project / "bmad/epics/bmad-setup"
+        epic.rename(epic.with_name("other-epic"))
+        preview = self.call(init, "--upgrade", "--dry-run")
+        self.assertIn("bmad/epics/bmad-setup/epic-overview.md", preview)
+        self.assertIn("bmad/epics/bmad-setup/stories/story-bs-001-adapt-bmad.md", preview)
+        self.assertFalse(epic.exists())
+        self.call(init, "--upgrade", "--non-interactive")
+        self.assert_setup_epic(self.project.name, "mobile")
+        story = next((epic / "stories").glob("*.md"))
+        story.write_text("Completed locally")
+        self.call(init, "--upgrade", "--non-interactive")
+        self.assertEqual(story.read_text(), "Completed locally")
+        self.assertTrue(epic.with_name("other-epic").is_dir())
+
+    def test_preserve_existing_setup_epic(self):
+        self.call(self.installer, "--provider", "opencode", "--copy")
+        epic = self.project / "bmad/epics/bmad-setup"
+        epic.mkdir(parents=True)
+        overview = epic / "epic-overview.md"
+        overview.write_text("My own setup")
+        self.call(self.init, "--non-interactive")
+        self.assertEqual(overview.read_text(), "My own setup")
+        self.assertFalse((epic / "stories").exists())
+
     def test_scaffold(self):
         self.call(self.installer, "--provider", "codex", "--copy")
         self.assertFalse((self.home / ".claude").exists())
@@ -167,8 +216,11 @@ class Installation(unittest.TestCase):
         self.call(self.init, "--non-interactive", "--specialists", "../bad", ok=False)
         self.assertFalse((self.project / "bmad").exists())
         name = 'A & B | "project" \\ path'
-        self.call(self.init, "--non-interactive", "--stack", "typescript", "--name", name,
-                  "--desc", "Text: #1 | &", "--specialists", "custom-role, qa", "--full")
+        output = self.call(self.init, "--non-interactive", "--stack", "typescript", "--name", name,
+                           "--desc", "Text: #1 | &", "--specialists", "custom-role, qa", "--full")
+        self.assertIn("/implement bmad-setup", output)
+        self.assertIn("$implement bmad-setup", output)
+        self.assert_setup_epic(name, "custom-role")
         config = self.project / "bmad/config"
         core = (config / "core-config.yaml").read_text()
         self.assertIn("name: " + json.dumps(name), core)
@@ -229,6 +281,7 @@ class Installation(unittest.TestCase):
         self.call(self.init, "--reference", "--gitignore", "--non-interactive")
         for name in ["AGENTS.md", "CLAUDE.md", "ARCHITECTURE.md"]:
             self.assertEqual((self.project / name).read_text(), "Keep {{PROJECT_NAME}}")
+        self.assert_setup_epic(self.project.name, "backend")
         self.assertTrue((self.project / "bmad/config/source.yaml").is_file())
         self.assertIn("AGENTS.md", (self.project / ".gitignore").read_text())
 

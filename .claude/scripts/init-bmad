@@ -183,6 +183,32 @@ render_specialist() {
   rm -rf "$tmpdir"
 }
 
+SETUP_EPIC=bmad/epics/bmad-setup
+SETUP_STORY=stories/story-bs-001-adapt-bmad.md
+
+# Treat an existing setup epic as user-owned, including partially written epics.
+can_seed_setup() {
+  [[ ! -L bmad && ! -L bmad/epics && ! -e "$SETUP_EPIC" && ! -L "$SETUP_EPIC" ]]
+}
+
+seed_setup() {
+  local SETUP_SPECIALIST="$1" SETUP_DATE
+  SETUP_DATE=$(date +%F)
+  export SETUP_SPECIALIST SETUP_DATE
+  can_seed_setup || error "Cannot create $SETUP_EPIC safely."
+  mkdir -p bmad/epics
+  mkdir "$SETUP_EPIC"
+  mkdir "$SETUP_EPIC/stories"
+  cp "$TEMPLATE_DIR/epics/bmad-setup/epic-overview.md" "$SETUP_EPIC/"
+  cp "$TEMPLATE_DIR/epics/bmad-setup/$SETUP_STORY" "$SETUP_EPIC/stories/"
+  render "$SETUP_EPIC/epic-overview.md" "$SETUP_EPIC/$SETUP_STORY"
+}
+
+setup_next_steps() {
+  echo '  Claude Code or OpenCode: /implement bmad-setup'
+  echo '  Codex: $implement bmad-setup'
+}
+
 # ─── Pre-flight ───────────────────────────────────────────────────────────────
 if [[ ! -f "$TEMPLATE_DIR/render.py" ]]; then
   error "Template directory not found: ${TEMPLATE_DIR}\nRun install.sh again to restore templates."
@@ -236,6 +262,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       echo "Usage: ${SCRIPT_NAME} [options]"
       echo ""
+      echo "Creates project configuration and one ready story in $SETUP_EPIC/."
       echo "Options:"
       echo "  --name NAME                 Project name (default: directory name)"
       echo "  --stack STACK               Primary language: python|typescript|go|other"
@@ -308,6 +335,20 @@ PYTHON
   if [[ ! -e bmad/config/tasks/refine-epic.md && ! -f bmad/config/source.yaml ]]; then
     MISSING+=("Refinement task")
     MISSING_IDS+=("refine-epic")
+  fi
+
+  if can_seed_setup; then
+    # Existing projects may use a custom set of specialists.
+    for agent in bmad/config/agents/active/*-specialist.md; do
+      [[ -f "$agent" ]] || continue
+      candidate=${agent##*/}
+      candidate=${candidate%-specialist.md}
+      [[ "$candidate" =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ ]] || continue
+      setup_agent="$candidate"
+      MISSING+=("bmad-setup epic — Adapt agents, workflows and templates to this repository")
+      MISSING_IDS+=("bmad-setup")
+      break
+    done
   fi
 
   # Track what exists
@@ -437,6 +478,8 @@ PYTHON
       case "${MISSING_IDS[$i]}" in
         agents-md)              echo "  CREATE  AGENTS.md" ;;
         refine-epic)            echo "  CREATE  bmad/config/tasks/refine-epic.md" ;;
+        bmad-setup)             echo "  CREATE  $SETUP_EPIC/epic-overview.md"
+                                echo "  CREATE  $SETUP_EPIC/$SETUP_STORY" ;;
         architecture)           echo "  CREATE  ARCHITECTURE.md" ;;
         golden-principles)      echo "  CREATE  bmad/config/golden-principles.md" ;;
         knowledge-map)          echo "  MODIFY  CLAUDE.md (insert ## Knowledge Map section)" ;;
@@ -552,6 +595,11 @@ PYTHON
     mkdir -p bmad/config/tasks
     cp "$TEMPLATE_DIR/tasks/refine-epic.md" bmad/config/tasks/
     CREATED_DESCS+=("bmad/config/tasks/refine-epic.md")
+  fi
+
+  if _selected "bmad-setup"; then
+    seed_setup "$setup_agent"
+    CREATED_DESCS+=("$SETUP_EPIC/")
   fi
 
   # ── Apply: docs scaffold (must run first — others depend on it) ──────
@@ -856,7 +904,11 @@ LIVING_OUTCOMES
       *living*) echo "  • Use living-document sections in future epics" ;;
     esac
   done
-  echo "  • Run /configure to auto-detect remaining settings"
+  if _selected "bmad-setup"; then
+    setup_next_steps
+  else
+    echo "  • Run /configure to auto-detect remaining settings"
+  fi
   echo ""
 
   exit 0
@@ -1356,6 +1408,14 @@ if [[ ! -e AGENTS.md && ! -L AGENTS.md ]]; then
   cp "$TEMPLATE_DIR/AGENTS.md.template" AGENTS.md
 fi
 
+setup_created=false
+if can_seed_setup; then
+  seed_setup "${SPECIALIST_LIST[0]}"
+  setup_created=true
+else
+  warn "Preserving existing or linked $SETUP_EPIC path."
+fi
+
 # ─── Gitignore prompt ─────────────────────────────────────────────────────────
 if [[ -z "${GITIGNORE_BMAD}" ]] && [[ "${NON_INTERACTIVE}" == false ]]; then
   echo ""
@@ -1393,7 +1453,9 @@ echo "  bmad/config/templates/     — epic + story templates"
 echo "  bmad/config/checklists/    — pre/post work checklists"
 echo "  bmad/config/agents/        — BMAD master + specialist stubs"
 echo "  bmad/config/golden-principles.md — code taste rules"
-echo "  bmad/epics/                 — empty, ready for first epic"
+if [[ "$setup_created" == true ]]; then
+  echo "  $SETUP_EPIC/      — one ready story to adapt BMAD to this repository"
+fi
 [[ ! -f "ARCHITECTURE.md" ]] || echo "  ARCHITECTURE.md             — architecture documentation (edit this!)"
 [[ ! -f "CLAUDE.md" ]] || echo "  CLAUDE.md                   — project instructions (edit this!)"
 [[ "${FULL_SCAFFOLD}" == true ]] && echo "  docs/                       — knowledge base (design-docs, exec-plans, etc.)"
@@ -1401,5 +1463,8 @@ echo "  bmad/epics/                 — empty, ready for first epic"
 echo ""
 echo -e "${BOLD}Next steps:${NC}"
 echo '  Review CLAUDE.md, AGENTS.md, ARCHITECTURE.md and bmad/config/core-config.yaml.'
-echo '  Claude Code or OpenCode: /configure then /epic <your-first-feature>'
-echo '  Codex: $configure then $epic <your-first-feature>'
+if [[ "$setup_created" == true ]]; then
+  setup_next_steps
+else
+  echo '  Review the existing epics before starting work.'
+fi

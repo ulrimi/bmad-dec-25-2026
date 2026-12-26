@@ -40,7 +40,18 @@ For unattended setup in a fresh project, use
 init-bmad --non-interactive --stack typescript --specialists backend,frontend,qa
 ```
 
-Review `CLAUDE.md`, `AGENTS.md`, `ARCHITECTURE.md` and `bmad/config/core-config.yaml`. Run `/configure` or `$configure` to check project defaults. Verify the configured commands against the actual project before relying on them. `AGENTS.md` points Codex and OpenCode to the shared instructions. Existing instruction files are preserved.
+### First epic · `bmad-setup`
+
+`init-bmad` creates `bmad/epics/bmad-setup/epic-overview.md` and one ready story, `stories/story-bs-001-adapt-bmad.md`. The first specialist you selected owns the story. Start it when you're ready to customize the project.
+
+| Client | Command |
+| --- | --- |
+| Claude Code or OpenCode | `/implement bmad-setup` |
+| Codex | `$implement bmad-setup` |
+
+The story starts by inspecting repository instructions, source code, tests, build scripts and CI. It then adapts the active agents, routing, workflows, templates and checks under `bmad/config/`. It asks for a sample story walkthrough to verify the result. In reference mode, customizations stay in local overrides. Initialization itself only scaffolds the files.
+
+Review `CLAUDE.md`, `AGENTS.md`, `ARCHITECTURE.md` and `bmad/config/core-config.yaml` before relying on generated commands. Existing instruction files are preserved. Use `/configure` or `$configure` to check for remaining gaps.
 
 ## Workflows
 
@@ -66,7 +77,7 @@ The provider-specific `implement` and `review` procedures also retain their dist
 
 Run `init-bmad --help` in a Git repository for all options. The default copies shared workflow files into `bmad/config/`. Use `--full` for additional docs and lint starters. `--reference` instead records a path to this machine's templates, so avoid that option for projects you plan to move. `--gitignore` adds entries for BMAD and both instruction files. It leaves previously tracked files tracked.
 
-For an existing `bmad/config/` project, preview missing additions with `init-bmad --upgrade --dry-run`, then select additions with `init-bmad --upgrade`. Re-initialization stops before overwriting the existing project. Legacy `bmad/qf-bmad/` projects retain their layout.
+For an existing `bmad/config/` project, preview missing additions with `init-bmad --upgrade --dry-run`, then select additions with `init-bmad --upgrade`. Upgrades offer the setup epic when it is absent and an active specialist is available. Existing setup directories, including unfinished work, are preserved. Re-initialization stops before overwriting the existing project. Legacy `bmad/qf-bmad/` projects retain their layout.
 
 ## Worktrees with `claude-feature` and `codex-feature`
 
